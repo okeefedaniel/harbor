@@ -160,8 +160,16 @@ class PacketInitiateForm(forms.Form):
                 else:
                     # Role-based or unassigned — show dropdown
                     qs = staff_qs
-                    if step.assigned_role and hasattr(qs.model, 'role'):
-                        qs = qs.filter(role=step.assigned_role)
+                    if step.assigned_role:
+                        # Roles live on ProductAccess, not the user row.
+                        # ``KeelUser.role`` is a property, so filtering on
+                        # it raised FieldError and 500'd this page.
+                        from keel.core.utils import get_product_code
+                        qs = qs.filter(
+                            product_access__product=get_product_code(),
+                            product_access__role=step.assigned_role,
+                            product_access__is_active=True,
+                        ).distinct()
                     self.fields[field_name] = forms.ModelChoiceField(
                         queryset=qs,
                         label=f"Step {step.order}: {step.label}",
