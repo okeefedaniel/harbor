@@ -1,0 +1,421 @@
+"""Configurable diligence and document-collection engine.
+
+Two layers:
+
+* **Templates** describe a flow: ordered stages, and the documents,
+  attestations, information and staff checks required at each stage.
+  Templates are data, edited in the app.
+* **Cases** are a template applied to one subject (an application, an award,
+  a recipient, or nothing at all). Starting a case copies the template's
+  stages and requirements into the case, so later template edits never
+  rewrite a case that is already under way, and a case can be customized on
+  its own.
+
+The module depends only on Keel and Django. The subject of a case is a
+GenericForeignKey and tenancy is a string key (``agency_ref``), so nothing
+here imports a host product's models.
+"""
+import secrets
+from datetime import timedelta
+
+from django.conf import settings
+from django.contrib.contenttypes.fields import GenericForeignKey
+from django.contrib.contenttypes.models import ContentType
+from django.db import models
+from django.urls import reverse
+from django.utils import timezone
+from django.utils.translation import gettext_lazy as _
+from keel.core.models import (
+    AbstractAttachment,
+    AbstractStatusHistory,
+    KeelBaseModel,
+    WorkflowModelMixin,
+)
+
+from .workflows import CASE_WORKFLOW, REQUIREMENT_WORKFLOW
+
+PORTAL_LINK_DAYS = 30
+
+
+class RequirementKind(models.TextChoices):
+    DOCUMENT = 'document', _('Document upload')
+    ATTESTATION = 'attestation', _('Attestation')
+    INFORMATION = 'information', _('Written answer')
+    STAFF_CHECK = 'staff_check', _('Staff verification')
+
+
+class Responsible(models.TextChoices):
+    EXTERNAL = 'external', _('Outside party')
+    INTERNAL = 'internal', _('Staff')
+
+
+def _new_token():
+    return secrets.token_urlsafe(32)
+
+
+# ---------------------------------------------------------------------------
+# Templates
+# ---------------------------------------------------------------------------
+class DiligenceTemplate(KeelBaseModel):
+    """A reusable flow: stages plus the requirements at each stage."""
+
+    name = models.CharField(max_length=200)
+    slug = models.SlugField(max_length=220, unique=True)
+    description = models.TextField(blank=True)
+    agency_ref = models.CharField(
+        max_length=64, blank=True, db_index=True,
+        help_text=_('Owning agency key. Blank means shared with every agency.'),
+    )
+    is_active = models.BooleanField(
+        default=True,
+        help_text=_('Inactive templates cannot be used to start new cases.'),
+    )
+
+    class Meta:
+        ordering = ['name']
+        verbose_name = _('Diligence Template')
+        verbose_name_plural = _('Diligence Templates')
+
+    def __str__(self):
+        return self.name
+
+    def get_absolute_url(self):
+        return reverse('diligence:template-detail', kwargs={'pk': self.pk})
+
+    @property
+    def is_shared(self):
+        return not self.agency_ref
+
+
+class TemplateStage(KeelBaseModel):
+    """One step of a template's flow. Stages run in ``order``."""
+
+    template = models.ForeignKey(
+        DiligenceTemplate, on_delete=models.CASCADE, related_name='stages',
+    )
+    order = models.PositiveIntegerField(default=0)
+    name = models.CharField(max_length=200)
+    description = models.TextField(blank=True)
+    requires_signoff = models.BooleanField(
+        default=False,
+        help_text=_('A manager must sign off before the case moves past this stage.'),
+    )
+
+    class Meta:
+        ordering = ['order', 'created_at']
+        verbose_name = _('Template Stage')
+        verbose_name_plural = _('Template Stages')
+
+    def __str__(self):
+        return f'{self.template.name}: {self.name}'
+
+
+class RequirementDefinition(KeelBaseModel):
+    """Something a template asks for at a stage."""
+
+    template = models.ForeignKey(
+        DiligenceTemplate, on_delete=models.CASCADE, related_name='requirements',
+    )
+    stage = models.ForeignKey(
+        TemplateStage, on_delete=models.CASCADE, related_name='requirements',
+    )
+    order = models.PositiveIntegerField(default=0)
+    label = models.CharField(max_length=255)
+    instructions = models.TextField(
+        blank=True,
+        help_text=_('Shown to whoever has to satisfy this requirement.'),
+    )
+    kind = models.CharField(
+        max_length=20, choices=RequirementKind.choices, default=RequirementKind.DOCUMENT,
+    )
+    responsible = models.CharField(
+        max_length=10, choices=Responsible.choices, default=Responsible.EXTERNAL,
+    )
+    is_required = models.BooleanField(default=True)
+    accepted_file_types = models.CharField(
+        max_length=200, blank=True,
+        help_text=_('Comma-separated extensions, for example "pdf,xlsx". Blank allows any permitted type.'),
+    )
+    valid_for_days = models.PositiveIntegerField(
+        null=True, blank=True,
+        help_text=_('If set, an accepted item expires this many days after acceptance.'),
+    )
+    review_guidance = models.TextField(
+        blank=True,
+        help_text=_('What a reviewer should confirm. Also used by the optional AI pre-check.'),
+    )
+
+    class Meta:
+        ordering = ['stage__order', 'order', 'created_at']
+        verbose_name = _('Requirement Definition')
+        verbose_name_plural = _('Requirement Definitions')
+
+    def __str__(self):
+        return self.label
+
+
+# ---------------------------------------------------------------------------
+# Cases
+# ---------------------------------------------------------------------------
+class DiligenceCase(WorkflowModelMixin, KeelBaseModel):
+    """A template applied to one subject."""
+
+    WORKFLOW = CASE_WORKFLOW
+
+    class Status(models.TextChoices):
+        OPEN = 'open', _('Open')
+        ON_HOLD = 'on_hold', _('On hold')
+        COMPLETE = 'complete', _('Complete')
+        CANCELLED = 'cancelled', _('Cancelled')
+
+    template = models.ForeignKey(
+        DiligenceTemplate, on_delete=models.PROTECT, related_name='cases',
+    )
+    title = models.CharField(max_length=255)
+    agency_ref = models.CharField(max_length=64, blank=True, db_index=True)
+    status = models.CharField(
+        max_length=20, choices=Status.choices, default=Status.OPEN, db_index=True,
+    )
+
+    # What the case is about. Optional: a case can stand alone.
+    subject_content_type = models.ForeignKey(
+        ContentType, on_delete=models.SET_NULL, null=True, blank=True, related_name='+',
+    )
+    subject_object_id = models.CharField(max_length=255, blank=True)
+    subject = GenericForeignKey('subject_content_type', 'subject_object_id')
+
+    # The outside party supplying documents. Plain fields, not a user account.
+    counterparty_name = models.CharField(max_length=255, blank=True)
+    counterparty_email = models.EmailField(blank=True)
+
+    due_date = models.DateField(null=True, blank=True)
+    access_token = models.CharField(max_length=64, unique=True, default=_new_token)
+    token_expires_at = models.DateTimeField(null=True, blank=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        indexes = [
+            models.Index(fields=['subject_content_type', 'subject_object_id']),
+        ]
+        verbose_name = _('Diligence Case')
+        verbose_name_plural = _('Diligence Cases')
+
+    def __str__(self):
+        return self.title
+
+    def get_absolute_url(self):
+        return reverse('diligence:case-detail', kwargs={'pk': self.pk})
+
+    # -- outside link ------------------------------------------------------
+    def get_portal_path(self):
+        return reverse('diligence:portal', kwargs={'token': self.access_token})
+
+    def rotate_token(self, days=PORTAL_LINK_DAYS):
+        """Issue a new outside link, invalidating the old one."""
+        self.access_token = _new_token()
+        self.token_expires_at = timezone.now() + timedelta(days=days)
+        self.save(update_fields=['access_token', 'token_expires_at', 'updated_at'])
+
+    @property
+    def portal_is_open(self):
+        if self.status != self.Status.OPEN:
+            return False
+        return not self.token_expires_at or self.token_expires_at > timezone.now()
+
+    # -- progress ----------------------------------------------------------
+    @property
+    def current_stage(self):
+        """First stage that is not finished, or None when all are."""
+        for stage in self.stages.all():
+            if not stage.is_finished:
+                return stage
+        return None
+
+    def progress(self):
+        """Counts of required items, for progress bars and summaries."""
+        required = [r for r in self.requirements.all() if r.is_required]
+        done = [r for r in required if r.is_satisfied]
+        total = len(required)
+        return {
+            'required': total,
+            'done': len(done),
+            'pct': int(len(done) * 100 / total) if total else 100,
+            'awaiting_review': sum(
+                1 for r in self.requirements.all()
+                if r.status == CaseRequirement.Status.SUBMITTED
+            ),
+        }
+
+    def completion_blockers(self):
+        """Human-readable reasons the case cannot be completed. Empty when ready."""
+        blockers = []
+        open_items = [
+            r.label for r in self.requirements.all()
+            if r.is_required and not r.is_satisfied
+        ]
+        if open_items:
+            blockers.append(
+                _('%(n)d required item(s) outstanding') % {'n': len(open_items)}
+            )
+        unsigned = [
+            s.name for s in self.stages.all()
+            if s.requires_signoff and not s.signed_off_at
+        ]
+        if unsigned:
+            blockers.append(
+                _('sign-off missing for: %(names)s') % {'names': ', '.join(unsigned)}
+            )
+        return blockers
+
+
+class CaseStage(KeelBaseModel):
+    """A stage copied into a case from its template."""
+
+    case = models.ForeignKey(DiligenceCase, on_delete=models.CASCADE, related_name='stages')
+    order = models.PositiveIntegerField(default=0)
+    name = models.CharField(max_length=200)
+    description = models.TextField(blank=True)
+    requires_signoff = models.BooleanField(default=False)
+    signed_off_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL,
+        null=True, blank=True, related_name='diligence_stage_signoffs',
+    )
+    signed_off_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['order', 'created_at']
+        verbose_name = _('Case Stage')
+        verbose_name_plural = _('Case Stages')
+
+    def __str__(self):
+        return f'{self.case.title}: {self.name}'
+
+    @property
+    def items_satisfied(self):
+        return all(r.is_satisfied for r in self.requirements.all() if r.is_required)
+
+    @property
+    def is_finished(self):
+        if not self.items_satisfied:
+            return False
+        return bool(self.signed_off_at) or not self.requires_signoff
+
+
+class CaseRequirement(WorkflowModelMixin, KeelBaseModel):
+    """One item on a case's checklist."""
+
+    WORKFLOW = REQUIREMENT_WORKFLOW
+
+    class Status(models.TextChoices):
+        REQUESTED = 'requested', _('Requested')
+        SUBMITTED = 'submitted', _('Submitted, awaiting review')
+        ACCEPTED = 'accepted', _('Accepted')
+        REJECTED = 'rejected', _('Rejected, resubmission needed')
+        WAIVED = 'waived', _('Waived')
+
+    case = models.ForeignKey(
+        DiligenceCase, on_delete=models.CASCADE, related_name='requirements',
+    )
+    stage = models.ForeignKey(
+        CaseStage, on_delete=models.CASCADE, related_name='requirements',
+    )
+    definition = models.ForeignKey(
+        RequirementDefinition, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='case_requirements',
+        help_text=_('Template item this was copied from. Blank for items added to the case directly.'),
+    )
+    order = models.PositiveIntegerField(default=0)
+    label = models.CharField(max_length=255)
+    instructions = models.TextField(blank=True)
+    kind = models.CharField(
+        max_length=20, choices=RequirementKind.choices, default=RequirementKind.DOCUMENT,
+    )
+    responsible = models.CharField(
+        max_length=10, choices=Responsible.choices, default=Responsible.EXTERNAL,
+    )
+    is_required = models.BooleanField(default=True)
+    accepted_file_types = models.CharField(max_length=200, blank=True)
+    valid_for_days = models.PositiveIntegerField(null=True, blank=True)
+    review_guidance = models.TextField(blank=True)
+
+    status = models.CharField(
+        max_length=20, choices=Status.choices, default=Status.REQUESTED, db_index=True,
+    )
+    response_text = models.TextField(blank=True)
+    submitted_by_name = models.CharField(max_length=255, blank=True)
+    submitted_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL,
+        null=True, blank=True, related_name='diligence_submissions',
+    )
+    submitted_at = models.DateTimeField(null=True, blank=True)
+    reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL,
+        null=True, blank=True, related_name='diligence_reviews',
+    )
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    review_notes = models.TextField(blank=True)
+    expires_on = models.DateField(null=True, blank=True)
+    ai_review = models.JSONField(
+        null=True, blank=True,
+        help_text=_('Advisory result of the optional AI pre-check. Never a decision.'),
+    )
+
+    class Meta:
+        ordering = ['stage__order', 'order', 'created_at']
+        verbose_name = _('Case Requirement')
+        verbose_name_plural = _('Case Requirements')
+
+    def __str__(self):
+        return self.label
+
+    @property
+    def is_satisfied(self):
+        return self.status in (self.Status.ACCEPTED, self.Status.WAIVED)
+
+    @property
+    def is_external(self):
+        return self.responsible == Responsible.EXTERNAL
+
+    @property
+    def allowed_extensions(self):
+        return [
+            ext.strip().lower().lstrip('.')
+            for ext in self.accepted_file_types.split(',') if ext.strip()
+        ]
+
+
+class CaseDocument(AbstractAttachment):
+    """A file supplied for a requirement."""
+
+    requirement = models.ForeignKey(
+        CaseRequirement, on_delete=models.CASCADE, related_name='documents',
+    )
+    uploaded_by_name = models.CharField(
+        max_length=255, blank=True,
+        help_text=_('Name given by an outside party uploading through the link.'),
+    )
+
+    class Meta(AbstractAttachment.Meta):
+        verbose_name = _('Case Document')
+        verbose_name_plural = _('Case Documents')
+
+
+class CaseStatusHistory(AbstractStatusHistory):
+    case = models.ForeignKey(
+        DiligenceCase, on_delete=models.CASCADE, related_name='status_history',
+    )
+
+    class Meta(AbstractStatusHistory.Meta):
+        verbose_name = _('Case Status History')
+        verbose_name_plural = _('Case Status Histories')
+
+
+class RequirementStatusHistory(AbstractStatusHistory):
+    requirement = models.ForeignKey(
+        CaseRequirement, on_delete=models.CASCADE, related_name='status_history',
+    )
+
+    class Meta(AbstractStatusHistory.Meta):
+        verbose_name = _('Requirement Status History')
+        verbose_name_plural = _('Requirement Status Histories')

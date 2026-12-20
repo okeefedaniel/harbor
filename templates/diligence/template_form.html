@@ -1,0 +1,13 @@
+{% extends "diligence/_form_page.html" %}
+{% load i18n %}
+{% block title %}{% if template %}{% trans "Edit template" %}{% else %}{% trans "New template" %}{% endif %}{% endblock %}
+{% block content %}
+{% if template %}
+  {% trans "Edit template" as heading %}{% trans "Save" as submit_label %}{% url 'diligence:template-detail' template.pk as back_url %}
+  {% with heading=heading submit_label=submit_label back_url=back_url %}{{ block.super }}{% endwith %}
+{% else %}
+  {% trans "New template" as heading %}{% trans "Create template" as submit_label %}{% url 'diligence:template-list' as back_url %}
+  {% trans "Name the flow. You will add its stages and required items next." as intro %}
+  {% with heading=heading submit_label=submit_label back_url=back_url intro=intro %}{{ block.super }}{% endwith %}
+{% endif %}
+{% endblock %}

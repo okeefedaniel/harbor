@@ -1,0 +1,104 @@
+{% extends "base.html" %}
+{% load i18n %}
+
+{% block title %}{{ template.name }}{% endblock %}
+
+{% block content %}
+<div class="d-flex justify-content-between align-items-start mb-4">
+  <div>
+    <h1 class="fw-bold mb-1">{{ template.name }}</h1>
+    <p class="text-muted mb-0">
+      {% if template.is_shared %}{% trans "Shared template" %}{% else %}{% trans "Agency template" %}{% endif %}
+      &middot; {% if template.is_active %}{% trans "Active" %}{% else %}{% trans "Inactive" %}{% endif %}
+      &middot; {% blocktrans count n=case_count %}{{ n }} case started{% plural %}{{ n }} cases started{% endblocktrans %}
+    </p>
+  </div>
+  <div class="d-flex align-items-center gap-2">
+    {% if template.is_active %}<a href="{% url 'diligence:case-create' %}" class="btn btn-sm btn-primary"><i class="bi bi-play-fill me-1"></i>{% trans "Start a case" %}</a>{% endif %}
+    {% if can_edit %}<a href="{% url 'diligence:template-update' template.pk %}" class="btn btn-sm btn-outline-primary" title="{% trans 'Edit name and description' %}"><i class="bi bi-pencil"></i></a>{% endif %}
+    {% if can_manage %}
+    <form method="post" action="{% url 'diligence:template-duplicate' template.pk %}" class="d-inline">
+      {% csrf_token %}
+      <button type="submit" class="btn btn-sm btn-outline-primary" title="{% trans 'Duplicate to customize' %}"><i class="bi bi-copy"></i></button>
+    </form>
+    {% endif %}
+  </div>
+</div>
+
+{% if template.description %}<p>{{ template.description }}</p>{% endif %}
+
+{% if not can_edit and can_manage %}
+<div class="alert alert-info">{% trans "This is a shared template. Duplicate it to make a version you can change." %}</div>
+{% endif %}
+
+{% for stage in stages %}
+<div class="card border-0 shadow-sm mb-4">
+  <div class="card-header bg-white d-flex justify-content-between align-items-center">
+    <div>
+      <span class="text-muted small text-uppercase">{% blocktrans with n=forloop.counter %}Stage {{ n }}{% endblocktrans %}</span>
+      <div class="fw-bold">{{ stage.name }}{% if stage.requires_signoff %} <span class="small text-muted fw-normal">&middot; {% trans "manager sign-off" %}</span>{% endif %}</div>
+      {% if stage.description %}<div class="small text-muted">{{ stage.description }}</div>{% endif %}
+    </div>
+    {% if can_edit %}
+    <div class="d-flex align-items-center gap-1">
+      <form method="post" action="{% url 'diligence:stage-move' template.pk stage.pk 'up' %}" class="d-inline">{% csrf_token %}<button class="btn btn-sm btn-outline-secondary" title="{% trans 'Move stage up' %}"{% if forloop.first %} disabled{% endif %}><i class="bi bi-arrow-up"></i></button></form>
+      <form method="post" action="{% url 'diligence:stage-move' template.pk stage.pk 'down' %}" class="d-inline">{% csrf_token %}<button class="btn btn-sm btn-outline-secondary" title="{% trans 'Move stage down' %}"{% if forloop.last %} disabled{% endif %}><i class="bi bi-arrow-down"></i></button></form>
+      <a href="{% url 'diligence:stage-update' template.pk stage.pk %}" class="btn btn-sm btn-outline-secondary" title="{% trans 'Edit stage' %}"><i class="bi bi-pencil"></i></a>
+      <form method="post" action="{% url 'diligence:stage-delete' template.pk stage.pk %}" class="d-inline" onsubmit="return confirm('{% trans "Remove this stage and its items from the template?" %}');">{% csrf_token %}<button class="btn btn-sm btn-outline-secondary" title="{% trans 'Remove stage' %}"><i class="bi bi-trash"></i></button></form>
+    </div>
+    {% endif %}
+  </div>
+  <div class="card-body p-0">
+    {% if stage.requirements.all %}
+    <div class="table-responsive">
+      <table class="table align-middle mb-0">
+        <thead class="table-light">
+          <tr>
+            <th>{% trans "Item" %}</th>
+            <th>{% trans "Type" %}</th>
+            <th>{% trans "Who" %}</th>
+            <th>{% trans "Required" %}</th>
+            {% if can_edit %}<th class="text-end">{% trans "Actions" %}</th>{% endif %}
+          </tr>
+        </thead>
+        <tbody>
+          {% for req in stage.requirements.all %}
+          <tr>
+            <td>
+              <div class="fw-semibold">{{ req.label }}</div>
+              {% if req.instructions %}<div class="small text-muted">{{ req.instructions|truncatechars:140 }}</div>{% endif %}
+            </td>
+            <td class="text-muted">{{ req.get_kind_display }}{% if req.accepted_file_types %} <span class="small">({{ req.accepted_file_types }})</span>{% endif %}</td>
+            <td class="text-muted">{{ req.get_responsible_display }}</td>
+            <td class="text-muted">{% if req.is_required %}{% trans "Yes" %}{% else %}{% trans "Optional" %}{% endif %}</td>
+            {% if can_edit %}
+            <td class="text-end text-nowrap">
+              <form method="post" action="{% url 'diligence:requirement-move' template.pk req.pk 'up' %}" class="d-inline">{% csrf_token %}<button class="btn btn-sm btn-outline-secondary" title="{% trans 'Move up' %}"{% if forloop.first %} disabled{% endif %}><i class="bi bi-arrow-up"></i></button></form>
+              <form method="post" action="{% url 'diligence:requirement-move' template.pk req.pk 'down' %}" class="d-inline">{% csrf_token %}<button class="btn btn-sm btn-outline-secondary" title="{% trans 'Move down' %}"{% if forloop.last %} disabled{% endif %}><i class="bi bi-arrow-down"></i></button></form>
+              <a href="{% url 'diligence:requirement-update' template.pk req.pk %}" class="btn btn-sm btn-outline-secondary" title="{% trans 'Edit item' %}"><i class="bi bi-pencil"></i></a>
+              <form method="post" action="{% url 'diligence:requirement-delete' template.pk req.pk %}" class="d-inline" onsubmit="return confirm('{% trans "Remove this item from the template?" %}');">{% csrf_token %}<button class="btn btn-sm btn-outline-secondary" title="{% trans 'Remove item' %}"><i class="bi bi-trash"></i></button></form>
+            </td>
+            {% endif %}
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="text-muted p-3 mb-0">{% trans "Nothing is required at this stage yet." %}</p>
+    {% endif %}
+  </div>
+  {% if can_edit %}
+  <div class="card-footer bg-white">
+    <a href="{% url 'diligence:requirement-create' template.pk %}?stage={{ stage.pk }}" class="btn btn-sm btn-outline-primary"><i class="bi bi-plus-lg me-1"></i>{% trans "Add required item" %}</a>
+  </div>
+  {% endif %}
+</div>
+{% empty %}
+<div class="card border-0 shadow-sm mb-4"><div class="card-body text-muted">{% trans "This template has no stages yet. Add the first stage to begin." %}</div></div>
+{% endfor %}
+
+{% if can_edit %}
+<a href="{% url 'diligence:stage-create' template.pk %}" class="btn btn-outline-primary"><i class="bi bi-plus-lg me-1"></i>{% trans "Add a stage" %}</a>
+{% endif %}
+{% endblock %}

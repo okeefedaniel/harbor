@@ -1,0 +1,8 @@
+{% extends "diligence/_form_page.html" %}
+{% load i18n %}
+{% block title %}{% trans "Add an item" %}{% endblock %}
+{% block content %}
+{% trans "Add an item to this case" as heading %}{% trans "Add item" as submit_label %}{% url 'diligence:case-detail' case.pk as back_url %}
+{% trans "This adds an item to this case only. The template is not changed." as intro %}
+{% with heading=heading submit_label=submit_label back_url=back_url intro=intro %}{{ block.super }}{% endwith %}
+{% endblock %}

@@ -1,0 +1,65 @@
+{% extends "keel/layouts/public.html" %}
+{% load i18n %}
+
+{% block title %}{% trans "Requested documents" %}{% endblock %}
+{% block public_topbar_auth %}{% endblock %}
+{% block public_nav %}{% endblock %}
+
+{% block content %}
+<div class="container py-4" style="max-width: 820px;">
+  <h1 class="fw-bold mb-1">{{ case.title }}</h1>
+  <p class="text-muted">
+    {% if case.counterparty_name %}{% trans "Requested from:" %} {{ case.counterparty_name }}{% endif %}
+    {% if case.due_date %}<br>{% trans "Due:" %} {{ case.due_date|date:"F j, Y" }}{% endif %}
+  </p>
+
+  {% if not portal_open %}
+  <div class="alert alert-warning">{% trans "This link is closed. If you still need to send something, contact the person who sent it to you." %}</div>
+  {% elif outstanding_count %}
+  <div class="alert alert-info">{% blocktrans count n=outstanding_count %}{{ n }} item still needs your attention.{% plural %}{{ n }} items still need your attention.{% endblocktrans %}</div>
+  {% else %}
+  <div class="alert alert-success">{% trans "Everything requested has been received. You will be contacted if anything needs to be corrected." %}</div>
+  {% endif %}
+
+  {% for item in items %}
+  <div class="card border-0 shadow-sm mb-3">
+    <div class="card-body">
+      <div class="d-flex justify-content-between align-items-start gap-3">
+        <div>
+          <div class="fw-semibold">{{ item.label }}{% if not item.is_required %} <span class="small text-muted fw-normal">({% trans "optional" %})</span>{% endif %}</div>
+          {% if item.instructions %}<div class="small text-muted">{{ item.instructions|linebreaksbr }}</div>{% endif %}
+        </div>
+        <div class="text-nowrap">{% include "diligence/_status.html" with status=item.status label=item.get_status_display %}</div>
+      </div>
+
+      {% if item.status == 'rejected' and item.review_notes %}
+      <div class="alert alert-warning mt-3 mb-0"><strong>{% trans "Please correct and resend:" %}</strong> {{ item.review_notes }}</div>
+      {% endif %}
+
+      {% if item.documents.all %}
+      <div class="small text-muted mt-2">{% trans "Received:" %} {% for doc in item.documents.all %}{{ doc.filename }}{% if not forloop.last %}, {% endif %}{% endfor %}</div>
+      {% endif %}
+
+      {% if portal_open %}{% if item.status == 'requested' or item.status == 'rejected' %}
+      <form method="post" enctype="multipart/form-data" class="mt-3">
+        {% csrf_token %}
+        <input type="hidden" name="requirement" value="{{ item.pk }}">
+        {% if item.kind == 'document' %}
+          <label class="form-label small" for="file-{{ item.pk }}">{% trans "File" %}{% if item.accepted_file_types %} ({{ item.accepted_file_types }}){% endif %}</label>
+          <input type="file" name="file" id="file-{{ item.pk }}" class="form-control mb-2" required>
+        {% elif item.kind == 'information' %}
+          <label class="form-label small" for="text-{{ item.pk }}">{% trans "Your answer" %}</label>
+          <textarea name="response_text" id="text-{{ item.pk }}" rows="3" class="form-control mb-2" required></textarea>
+        {% endif %}
+        <label class="form-label small" for="name-{{ item.pk }}">{% if item.kind == 'attestation' %}{% trans "Type your full name to attest that the statement above is true" %}{% else %}{% trans "Your name" %}{% endif %}</label>
+        <input type="text" name="submitter_name" id="name-{{ item.pk }}" class="form-control mb-2" maxlength="255" {% if item.kind == 'attestation' %}required{% endif %}>
+        <button type="submit" class="btn btn-sm btn-primary">{% if item.kind == 'attestation' %}{% trans "Attest" %}{% else %}{% trans "Send" %}{% endif %}</button>
+      </form>
+      {% endif %}{% endif %}
+    </div>
+  </div>
+  {% empty %}
+  <p class="text-muted">{% trans "Nothing is requested from you on this case." %}</p>
+  {% endfor %}
+</div>
+{% endblock %}

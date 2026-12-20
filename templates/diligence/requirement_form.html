@@ -1,0 +1,9 @@
+{% extends "diligence/_form_page.html" %}
+{% load i18n %}
+{% block title %}{% trans "Required item" %}{% endblock %}
+{% block content %}
+{% if requirement %}{% trans "Edit required item" as heading %}{% else %}{% trans "Add a required item" as heading %}{% endif %}
+{% trans "Save item" as submit_label %}{% url 'diligence:template-detail' template.pk as back_url %}
+{% trans "Changes apply to cases started from now on. Cases already under way keep the items they started with." as intro %}
+{% with heading=heading submit_label=submit_label back_url=back_url intro=intro %}{{ block.super }}{% endwith %}
+{% endblock %}

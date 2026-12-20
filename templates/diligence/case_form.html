@@ -1,0 +1,12 @@
+{% extends "diligence/_form_page.html" %}
+{% load i18n %}
+{% block title %}{% trans "Start a case" %}{% endblock %}
+{% block content %}
+{% trans "Start a diligence case" as heading %}{% trans "Start case" as submit_label %}{% url 'diligence:case-list' as back_url %}
+{% if subject %}
+  {% blocktrans asvar intro with subject=subject %}This case will be attached to: {{ subject }}.{% endblocktrans %}
+{% else %}
+  {% trans "Pick the template to follow. Its stages and required items are copied into the case." as intro %}
+{% endif %}
+{% with heading=heading submit_label=submit_label back_url=back_url intro=intro %}{{ block.super }}{% endwith %}
+{% endblock %}

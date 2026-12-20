@@ -96,6 +96,10 @@ under each, no chevrons. See the 2026-05-11 suite design audit
     <span class="sb-icon"><i class="bi bi-flag"></i></span>
     <span class="sb-item-label">{% trans "Closeouts" %}</span>
   </a>
+  <a class="sb-item" href="{% url 'diligence:case-list' %}">
+    <span class="sb-icon"><i class="bi bi-folder-check"></i></span>
+    <span class="sb-item-label">{% trans "Diligence" %}</span>
+  </a>
 </div>
 {% elif user.role == 'applicant' %}
 <div class="sb-section">

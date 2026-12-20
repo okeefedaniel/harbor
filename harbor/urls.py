@@ -63,6 +63,7 @@ urlpatterns = [
     path('financial/', include('financial.urls')),
     path('reporting/', include('reporting.urls')),
     path('closeout/', include('closeout.urls')),
+    path('diligence/', include('diligence.urls')),
     path('signatures/', include('signatures.urls')),
     path('notifications/', include('keel.notifications.urls')),
     path('settings/', include('keel.settings.urls')),

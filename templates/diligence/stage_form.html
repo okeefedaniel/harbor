@@ -1,0 +1,9 @@
+{% extends "diligence/_form_page.html" %}
+{% load i18n %}
+{% block title %}{% trans "Stage" %}{% endblock %}
+{% block content %}
+{% if stage %}{% trans "Edit stage" as heading %}{% else %}{% trans "Add a stage" as heading %}{% endif %}
+{% trans "Save stage" as submit_label %}{% url 'diligence:template-detail' template.pk as back_url %}
+{% trans "Stages run in order. A case moves on when every required item in a stage is accepted or waived." as intro %}
+{% with heading=heading submit_label=submit_label back_url=back_url intro=intro %}{{ block.super }}{% endwith %}
+{% endblock %}

@@ -1,0 +1,194 @@
+{% extends "base.html" %}
+{% load i18n %}
+
+{% block title %}{{ case.title }}{% endblock %}
+
+{% block content %}
+<div class="row g-4">
+  <div class="col-lg-8">
+    <div class="d-flex justify-content-between align-items-start mb-4">
+      <div>
+        <h1 class="fw-bold mb-1">{{ case.title }}</h1>
+        <p class="text-muted mb-0">{{ case.template.name }}{% if case.subject %} &middot; {{ case.subject }}{% endif %}</p>
+      </div>
+      <div class="d-flex align-items-center gap-2">
+        {% if case.status == 'open' and is_manager %}
+        <form method="post" action="{% url 'diligence:case-transition' case.pk %}" class="d-inline">
+          {% csrf_token %}<input type="hidden" name="target" value="complete">
+          <button type="submit" class="btn btn-sm btn-primary text-nowrap"{% if blockers %} disabled title="{{ blockers|join:'; ' }}"{% endif %}><i class="bi bi-check2-circle me-1"></i>{% trans "Complete case" %}</button>
+        </form>
+        <a href="{% url 'diligence:case-requirement-add' case.pk %}" class="btn btn-sm btn-outline-primary" title="{% trans 'Add an item to this case' %}"><i class="bi bi-plus-lg"></i></a>
+        {% endif %}
+        {% if transitions %}
+        <div class="dropdown">
+          <button class="btn btn-sm btn-outline-secondary" data-bs-toggle="dropdown" aria-label="{% trans 'More actions' %}"><i class="bi bi-three-dots"></i></button>
+          <div class="dropdown-menu dropdown-menu-end p-3" style="min-width: 280px;">
+            <form method="post" action="{% url 'diligence:case-transition' case.pk %}">
+              {% csrf_token %}
+              <label class="form-label small" for="case-target">{% trans "Change status" %}</label>
+              <select name="target" id="case-target" class="form-select form-select-sm mb-2">
+                {% for t in transitions %}{% if t.to_status != 'complete' %}<option value="{{ t.to_status }}">{{ t.label }}</option>{% endif %}{% endfor %}
+              </select>
+              <textarea name="comment" class="form-control form-control-sm mb-2" rows="2" placeholder="{% trans 'Reason' %}"></textarea>
+              <button type="submit" class="btn btn-sm btn-outline-primary">{% trans "Apply" %}</button>
+            </form>
+          </div>
+        </div>
+        {% endif %}
+      </div>
+    </div>
+
+    {% for stage in case.stages.all %}
+    <div class="card border-0 shadow-sm mb-4">
+      <div class="card-header bg-white d-flex justify-content-between align-items-center">
+        <div>
+          <span class="text-muted small text-uppercase">{% blocktrans with n=forloop.counter %}Stage {{ n }}{% endblocktrans %}{% if current_stage and stage.pk == current_stage.pk %} &middot; {% trans "current" %}{% endif %}</span>
+          <div class="fw-bold">{{ stage.name }}</div>
+        </div>
+        <div class="text-end small">
+          {% if stage.signed_off_at %}
+            <span class="dl-status-dot dl-status-dot--success">{% blocktrans with who=stage.signed_off_by.get_full_name|default:stage.signed_off_by when=stage.signed_off_at|date:"M j, Y" %}Signed off by {{ who }}, {{ when }}{% endblocktrans %}</span>
+          {% elif stage.requires_signoff %}
+            {% if is_manager and stage.items_satisfied and case.status == 'open' %}
+            <form method="post" action="{% url 'diligence:stage-signoff' stage.pk %}" class="d-inline">{% csrf_token %}<button type="submit" class="btn btn-sm btn-outline-primary">{% trans "Sign off stage" %}</button></form>
+            {% else %}<span class="text-muted">{% trans "Needs manager sign-off" %}</span>{% endif %}
+          {% elif stage.is_finished %}
+            <span class="dl-status-dot dl-status-dot--success">{% trans "Finished" %}</span>
+          {% endif %}
+        </div>
+      </div>
+      <div class="list-group list-group-flush">
+        {% for item in stage.requirements.all %}
+        <div class="list-group-item py-3">
+          <div class="d-flex justify-content-between align-items-start gap-3">
+            <div>
+              <div class="fw-semibold">{{ item.label }}{% if not item.is_required %} <span class="small text-muted fw-normal">({% trans "optional" %})</span>{% endif %}</div>
+              <div class="small text-muted">{{ item.get_kind_display }} &middot; {{ item.get_responsible_display }}{% if item.expires_on %} &middot; {% blocktrans with d=item.expires_on|date:"M j, Y" %}valid until {{ d }}{% endblocktrans %}{% endif %}</div>
+              {% if item.review_guidance %}<div class="small text-muted mt-1"><em>{% trans "Confirm:" %}</em> {{ item.review_guidance }}</div>{% endif %}
+            </div>
+            <div class="text-nowrap">{% include "diligence/_status.html" with status=item.status label=item.get_status_display %}</div>
+          </div>
+
+          {% if item.submitted_at %}
+          <div class="small mt-2">
+            {% blocktrans with who=item.submitted_by_name|default:"—" when=item.submitted_at|date:"M j, Y g:i a" %}Submitted by {{ who }} on {{ when }}{% endblocktrans %}{% if not item.submitted_by %} <span class="text-muted">({% trans "outside link" %})</span>{% endif %}
+          </div>
+          {% endif %}
+          {% if item.response_text %}<div class="small border-start ps-2 mt-2">{{ item.response_text|linebreaksbr }}</div>{% endif %}
+          {% for doc in item.documents.all %}
+          <div class="small mt-1"><i class="bi bi-paperclip"></i> <a href="{% url 'diligence:document-download' doc.pk %}">{{ doc.filename }}</a> <span class="text-muted">{{ doc.size_bytes|filesizeformat }} &middot; {{ doc.uploaded_at|date:"M j, Y" }}</span></div>
+          {% endfor %}
+          {% if item.review_notes %}<div class="small text-muted mt-2">{% trans "Reviewer note:" %} {{ item.review_notes }}</div>{% endif %}
+
+          {% if item.ai_review %}
+          <div class="small border rounded p-2 mt-2">
+            <div class="text-muted text-uppercase" style="font-size: .7rem;">{% trans "AI pre-check (advisory)" %}</div>
+            <div class="fw-semibold">{% if item.ai_review.assessment == 'appears_to_meet' %}{% trans "Appears to meet the requirement" %}{% elif item.ai_review.assessment == 'appears_deficient' %}{% trans "Appears deficient" %}{% else %}{% trans "Unclear" %}{% endif %}</div>
+            {% if item.ai_review.findings %}<ul class="mb-1 ps-3">{% for f in item.ai_review.findings %}<li>{{ f }}</li>{% endfor %}</ul>{% endif %}
+            {% if item.ai_review.missing %}<div>{% trans "Possibly missing:" %}</div><ul class="mb-0 ps-3">{% for m in item.ai_review.missing %}<li>{{ m }}</li>{% endfor %}</ul>{% endif %}
+            {% if item.ai_review.truncated %}<div class="text-muted">{% trans "Only the first part of a long document was read." %}</div>{% endif %}
+          </div>
+          {% endif %}
+
+          {% if case.status == 'open' %}
+          <div class="mt-3 d-flex flex-wrap gap-2 align-items-start">
+            {% if item.status == 'submitted' %}
+              <form method="post" action="{% url 'diligence:requirement-review' item.pk %}" class="d-flex flex-wrap gap-2 align-items-start">
+                {% csrf_token %}
+                <input type="text" name="notes" class="form-control form-control-sm" style="width: 240px;" placeholder="{% trans 'Note (required to reject)' %}">
+                <button type="submit" name="target" value="accepted" class="btn btn-sm btn-primary">{% trans "Accept" %}</button>
+                <button type="submit" name="target" value="rejected" class="btn btn-sm btn-outline-secondary">{% trans "Reject" %}</button>
+              </form>
+              {% if ai_available and item.kind != 'attestation' %}
+              <form method="post" action="{% url 'diligence:requirement-ai-check' item.pk %}">{% csrf_token %}<button type="submit" class="btn btn-sm btn-outline-secondary" title="{% trans 'Ask AI whether this appears to meet the requirement' %}"><i class="bi bi-stars"></i></button></form>
+              {% endif %}
+            {% elif item.status == 'requested' or item.status == 'rejected' %}
+              {% if item.kind == 'staff_check' %}
+              <form method="post" action="{% url 'diligence:requirement-review' item.pk %}" class="d-flex flex-wrap gap-2">
+                {% csrf_token %}
+                <input type="text" name="notes" class="form-control form-control-sm" style="width: 240px;" placeholder="{% trans 'What you verified' %}">
+                <button type="submit" name="target" value="accepted" class="btn btn-sm btn-primary">{% trans "Mark verified" %}</button>
+              </form>
+              {% else %}
+              <form method="post" action="{% url 'diligence:requirement-submit' item.pk %}" enctype="multipart/form-data" class="d-flex flex-wrap gap-2">
+                {% csrf_token %}
+                {% if item.kind == 'document' %}<input type="file" name="file" class="form-control form-control-sm" style="width: 260px;" required>
+                {% elif item.kind == 'information' %}<input type="text" name="response_text" class="form-control form-control-sm" style="width: 260px;" placeholder="{% trans 'Answer' %}" required>{% endif %}
+                <button type="submit" class="btn btn-sm btn-outline-primary">{% if item.is_external %}{% trans "Submit on their behalf" %}{% else %}{% trans "Submit" %}{% endif %}</button>
+              </form>
+              {% endif %}
+              {% if is_manager %}
+              <form method="post" action="{% url 'diligence:requirement-review' item.pk %}" class="d-flex flex-wrap gap-2">
+                {% csrf_token %}<input type="hidden" name="target" value="waived">
+                <input type="text" name="notes" class="form-control form-control-sm" style="width: 200px;" placeholder="{% trans 'Reason to waive' %}">
+                <button type="submit" class="btn btn-sm btn-outline-secondary">{% trans "Waive" %}</button>
+              </form>
+              {% endif %}
+            {% elif is_manager %}
+              <form method="post" action="{% url 'diligence:requirement-review' item.pk %}" class="d-flex flex-wrap gap-2">
+                {% csrf_token %}<input type="hidden" name="target" value="requested">
+                <input type="text" name="notes" class="form-control form-control-sm" style="width: 200px;" placeholder="{% trans 'Reason to reopen' %}">
+                <button type="submit" class="btn btn-sm btn-outline-secondary">{% trans "Reopen" %}</button>
+              </form>
+            {% endif %}
+          </div>
+          {% endif %}
+        </div>
+        {% empty %}
+        <div class="list-group-item text-muted">{% trans "No items in this stage." %}</div>
+        {% endfor %}
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+
+  <div class="col-lg-4">
+    <div class="card border-0 shadow-sm mb-4">
+      <div class="card-body">
+        <div class="text-muted small text-uppercase mb-2">{% trans "Status" %}</div>
+        <div class="mb-3">{% include "diligence/_status.html" with status=case.status label=case.get_status_display %}</div>
+        <div class="text-muted small text-uppercase mb-1">{% trans "Required items" %}</div>
+        <div class="progress mb-1" style="height: 6px;"><div class="progress-bar" style="width: {{ progress.pct }}%;"></div></div>
+        <div class="small text-muted mb-3">{% blocktrans with done=progress.done total=progress.required %}{{ done }} of {{ total }} accepted or waived{% endblocktrans %}{% if progress.awaiting_review %} &middot; {% blocktrans count n=progress.awaiting_review %}{{ n }} awaiting review{% plural %}{{ n }} awaiting review{% endblocktrans %}{% endif %}</div>
+        {% if blockers and case.status == 'open' %}
+        <div class="small text-muted">{% trans "Before this case can be completed:" %}<ul class="ps-3 mb-0">{% for b in blockers %}<li>{{ b }}</li>{% endfor %}</ul></div>
+        {% endif %}
+      </div>
+    </div>
+
+    <div class="card border-0 shadow-sm mb-4">
+      <div class="card-body">
+        <div class="text-muted small text-uppercase mb-2">{% trans "Outside party" %}</div>
+        <div class="fw-semibold">{{ case.counterparty_name|default:"—" }}</div>
+        <div class="small text-muted mb-3">{{ case.counterparty_email|default:"" }}{% if case.due_date %} &middot; {% blocktrans with d=case.due_date|date:"M j, Y" %}due {{ d }}{% endblocktrans %}{% endif %}</div>
+        <div class="text-muted small text-uppercase mb-1">{% trans "Submission link" %}</div>
+        {% if case.portal_is_open %}
+        <input type="text" readonly class="form-control form-control-sm mb-2" value="{{ portal_url }}" onclick="this.select();" aria-label="{% trans 'Submission link' %}">
+        <div class="small text-muted mb-2">{% trans "Anyone with this link can submit to this case. No account is needed." %}{% if case.token_expires_at %} {% blocktrans with d=case.token_expires_at|date:"M j, Y" %}Expires {{ d }}.{% endblocktrans %}{% endif %}</div>
+        {% else %}
+        <div class="small text-muted mb-2">{% trans "The link is closed or expired." %}</div>
+        {% endif %}
+        <div class="d-flex gap-2">
+          {% if case.portal_is_open and case.counterparty_email %}
+          <form method="post" action="{% url 'diligence:case-send-link' case.pk %}" onsubmit="return confirm('{% trans "Email the link to the contact on file?" %}');">{% csrf_token %}<button type="submit" class="btn btn-sm btn-outline-primary">{% trans "Email link" %}</button></form>
+          {% endif %}
+          {% if is_manager and case.status == 'open' %}
+          <form method="post" action="{% url 'diligence:case-rotate-link' case.pk %}" onsubmit="return confirm('{% trans "Issue a new link? The current one will stop working." %}');">{% csrf_token %}<button type="submit" class="btn btn-sm btn-outline-secondary">{% trans "New link" %}</button></form>
+          {% endif %}
+        </div>
+      </div>
+    </div>
+
+    {% if history %}
+    <div class="card border-0 shadow-sm">
+      <div class="card-body">
+        <div class="text-muted small text-uppercase mb-2">{% trans "Activity" %}</div>
+        {% for h in history %}
+        <div class="small mb-2">{{ h.old_status }} &rarr; {{ h.new_status }} <span class="text-muted">&middot; {{ h.changed_by.get_full_name|default:h.changed_by|default:"—" }}, {{ h.changed_at|date:"M j, Y" }}</span>{% if h.comment %}<div class="text-muted">{{ h.comment }}</div>{% endif %}</div>
+        {% endfor %}
+      </div>
+    </div>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}
