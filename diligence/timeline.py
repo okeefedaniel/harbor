@@ -53,6 +53,25 @@ def _stage_finished_at(stage):
     return max(times) if times else None
 
 
+def _waiting_detail(case, days, basis):
+    """What to expect once the outside party has sent everything."""
+    if case.fast_track:
+        return _(
+            'You are on the fast track: a decision within %(hours)d hours of your last item.'
+        ) % {'hours': case.template.fast_track_target_hours}
+    if days and basis == 'target':
+        return ngettext(
+            'Once everything is in, our target for a decision is %(days)d day.',
+            'Once everything is in, our target for a decision is %(days)d days.', days,
+        ) % {'days': days}
+    if days:
+        return ngettext(
+            'Once everything is in, a decision usually takes about %(days)d day.',
+            'Once everything is in, a decision usually takes about %(days)d days.', days,
+        ) % {'days': days}
+    return _('The review starts as soon as everything is in.')
+
+
 def expectation(case, outstanding):
     """One headline and one line of timing, for the top of the page."""
     status = case.Status
@@ -72,22 +91,7 @@ def expectation(case, outstanding):
 
     days, basis = typical_review_days(case)
     if outstanding:
-        if case.fast_track:
-            detail = _(
-                'You are on the fast track: a decision within %(hours)d hours of your last item.'
-            ) % {'hours': case.template.fast_track_target_hours}
-        elif days and basis == 'target':
-            detail = ngettext(
-                'Once everything is in, our target for a decision is %(days)d day.',
-                'Once everything is in, our target for a decision is %(days)d days.', days,
-            ) % {'days': days}
-        elif days:
-            detail = ngettext(
-                'Once everything is in, a decision usually takes about %(days)d day.',
-                'Once everything is in, a decision usually takes about %(days)d days.', days,
-            ) % {'days': days}
-        else:
-            detail = _('The review starts as soon as everything is in.')
+        detail = _waiting_detail(case, days, basis)
         return {
             'headline': ngettext(
                 'Waiting on %(n)d item from you', 'Waiting on %(n)d items from you', outstanding,
