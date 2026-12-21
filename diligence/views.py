@@ -3,6 +3,7 @@ from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin, UserPassesTestMixin
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.mail import send_mail
+from django.db.models import Q
 from django.http import FileResponse, Http404
 from django.shortcuts import get_object_or_404, redirect, render
 from datetime import timedelta
@@ -15,6 +16,7 @@ from django.views.generic import DetailView, ListView
 
 from . import services, timeline
 from .forms import (
+    CaseDetailsForm,
     CaseForm,
     CaseRequirementForm,
     RequirementDefinitionForm,
@@ -372,6 +374,14 @@ class CaseListView(StaffRequiredMixin, ListView):
             ),
             self.request.user,
         )
+        query = self.request.GET.get('q', '').strip()
+        if query:
+            # A search looks across every status: people search by record
+            # number precisely when they do not know where a case stands.
+            return qs.filter(
+                Q(title__icontains=query) | Q(counterparty_name__icontains=query)
+                | Q(external_ref__icontains=query)
+            )
         status = self.request.GET.get('status', 'open')
         if status in DiligenceCase.Status.values:
             qs = qs.filter(status=status)
@@ -379,7 +389,8 @@ class CaseListView(StaffRequiredMixin, ListView):
 
     def get_context_data(self, **kwargs):
         ctx = super().get_context_data(**kwargs)
-        ctx['status_filter'] = self.request.GET.get('status', 'open')
+        ctx['query'] = self.request.GET.get('q', '').strip()
+        ctx['status_filter'] = 'all' if ctx['query'] else self.request.GET.get('status', 'open')
         ctx['statuses'] = DiligenceCase.Status.choices
         return ctx
 
@@ -416,6 +427,8 @@ class CaseCreateView(StaffRequiredMixin, View):
                     counterparty_name=data['counterparty_name'],
                     counterparty_email=data['counterparty_email'],
                     due_date=data['due_date'],
+                    external_system=data['external_system'],
+                    external_ref=data['external_ref'],
                 )
             except ValidationError as exc:
                 form.add_error(None, _error_text(exc))
@@ -508,6 +521,27 @@ class CaseSendLinkView(StaffRequiredMixin, View):
         services.log_audit(request.user, 'update', 'DiligenceCase', case.pk,
                            f'Emailed outside link to {case.counterparty_email}')
         messages.success(request, _('Link emailed to %(email)s.') % {'email': case.counterparty_email})
+        return redirect(case)
+
+
+class CaseUpdateView(StaffRequiredMixin, View):
+    """Edit a case's title, outside party, due date and external record."""
+
+    def get(self, request, pk):
+        case = _get_case(request, pk)
+        return render(request, 'diligence/case_details_form.html', {
+            'form': CaseDetailsForm(instance=case), 'case': case,
+        })
+
+    def post(self, request, pk):
+        case = _get_case(request, pk)
+        form = CaseDetailsForm(request.POST, instance=case)
+        if not form.is_valid():
+            return render(request, 'diligence/case_details_form.html', {'form': form, 'case': case})
+        form.save()
+        services.log_audit(request.user, 'update', 'DiligenceCase', case.pk,
+                           f'Edited details of case "{case.title}"')
+        messages.success(request, _('Case details saved.'))
         return redirect(case)
 
 

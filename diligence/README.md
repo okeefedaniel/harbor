@@ -148,6 +148,18 @@ To offer it on its own, install this app in a separate Keel-based project
 with its own `base.html`; no Harbor app is required. That project needs its
 own product code registered in Keel.
 
+## External records
+
+A case can carry the record number it has in another system of record, such
+as a grants management system: `external_system` ("EUNA") and `external_ref`.
+Set `DILIGENCE_EXTERNAL_SYSTEM` to prefill the system name on new cases.
+Staff see it on the case, the lists and the dashboard, and can search by it.
+The outside party never sees it.
+
+These are plain text fields: nothing is connected yet.
+`services.cases_for_external(ref, system)` is the lookup a future integration
+would use to find a case from the other side.
+
 ## Not yet built
 
 - Rate limiting on the submission link.

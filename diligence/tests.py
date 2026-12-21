@@ -1132,3 +1132,50 @@ class RegistryTests(DiligenceTestCase):
         self.assertTrue(
             seeded.requirements.get(label='Wiring instructions on bank letterhead').always_human_review,
         )
+
+
+class ExternalRecordTests(DiligenceTestCase):
+    """Carrying another system's record number, ahead of any integration."""
+
+    def test_case_can_be_started_with_an_external_record(self):
+        self.login(self.manager)
+        response = self.client.post(reverse('diligence:case-create'), {
+            'template': str(self.template.pk), 'title': 'Harborview award',
+            'counterparty_name': 'Harborview', 'counterparty_email': 'pm@harborview.example',
+            'external_system': 'EUNA', 'external_ref': ' 2027-00418 ',
+        })
+        self.assertEqual(response.status_code, 302)
+        case = DiligenceCase.objects.get(title='Harborview award')
+        self.assertEqual(case.external_label, 'EUNA 2027-00418')
+        self.assertContains(self.client.get(case.get_absolute_url()), 'EUNA 2027-00418')
+
+    def test_default_system_prefills_the_form(self):
+        self.login(self.manager)
+        with override_settings(DILIGENCE_EXTERNAL_SYSTEM='EUNA'):
+            response = self.client.get(reverse('diligence:case-create'))
+        self.assertEqual(response.context['form'].fields['external_system'].initial, 'EUNA')
+
+    def test_record_can_be_added_later_and_found_by_search_in_any_status(self):
+        self.login(self.staff)
+        response = self.client.post(reverse('diligence:case-update', kwargs={'pk': self.case.pk}), {
+            'title': self.case.title, 'counterparty_name': 'Acme Corp',
+            'counterparty_email': 'cfo@acme.example', 'external_system': 'EUNA',
+            'external_ref': 'AW-7731',
+        })
+        self.assertEqual(response.status_code, 302)
+        services.transition_case(self.case, self.staff, 'on_hold', 'Waiting')
+        found = self.client.get(reverse('diligence:case-list') + '?q=aw-7731')
+        self.assertContains(found, 'Acme Corp award')
+        self.assertNotContains(self.client.get(reverse('diligence:case-list') + '?q=nope'), 'Acme Corp award')
+        self.assertEqual(list(services.cases_for_external('AW-7731', 'euna')), [self.case])
+        self.assertEqual(list(services.cases_for_external('AW-7731', 'other')), [])
+
+    def test_external_record_is_private_to_staff_and_the_agency(self):
+        self.case.external_system, self.case.external_ref = 'EUNA', 'AW-7731'
+        self.case.save()
+        self.assertNotContains(self.client.get(self.case.get_portal_path()), 'AW-7731')
+        self.login(self.outsider)
+        self.assertNotContains(self.client.get(reverse('diligence:case-list') + '?q=AW-7731'), 'Acme Corp award')
+        self.assertEqual(
+            self.client.get(reverse('diligence:case-update', kwargs={'pk': self.case.pk})).status_code, 404,
+        )

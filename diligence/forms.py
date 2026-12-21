@@ -1,4 +1,5 @@
 from django import forms
+from django.conf import settings
 from django.utils.translation import gettext_lazy as _
 
 from . import registry
@@ -76,13 +77,31 @@ class RequirementDefinitionForm(_BootstrapMixin, forms.ModelForm):
 class CaseForm(_BootstrapMixin, forms.ModelForm):
     class Meta:
         model = DiligenceCase
-        fields = ['template', 'title', 'counterparty_name', 'counterparty_email', 'due_date']
+        fields = [
+            'template', 'title', 'counterparty_name', 'counterparty_email', 'due_date',
+            'external_system', 'external_ref',
+        ]
         widgets = {'due_date': forms.DateInput(attrs={'type': 'date'})}
 
     def __init__(self, *args, templates=None, **kwargs):
         super().__init__(*args, **kwargs)
         if templates is not None:
             self.fields['template'].queryset = templates
+        default_system = getattr(settings, 'DILIGENCE_EXTERNAL_SYSTEM', '')
+        if default_system and not self.is_bound:
+            self.fields['external_system'].initial = default_system
+
+
+class CaseDetailsForm(_BootstrapMixin, forms.ModelForm):
+    """Edit a case's descriptive details. The template and items are not touched."""
+
+    class Meta:
+        model = DiligenceCase
+        fields = [
+            'title', 'counterparty_name', 'counterparty_email', 'due_date',
+            'external_system', 'external_ref',
+        ]
+        widgets = {'due_date': forms.DateInput(attrs={'type': 'date'})}
 
 
 class CaseRequirementForm(_BootstrapMixin, forms.ModelForm):

@@ -133,7 +133,8 @@ def qualifies_for_fast_track(template, agency_ref, email):
 
 @transaction.atomic
 def start_case(template, user, title, agency_ref='', subject=None,
-               counterparty_name='', counterparty_email='', due_date=None):
+               counterparty_name='', counterparty_email='', due_date=None,
+               external_system='', external_ref=''):
     """Create a case and copy the template's stages and requirements into it."""
     if not template.is_active:
         raise ValidationError(_('This template is inactive and cannot start new cases.'))
@@ -144,6 +145,7 @@ def start_case(template, user, title, agency_ref='', subject=None,
         template=template, title=title, agency_ref=agency_ref,
         counterparty_name=counterparty_name, counterparty_email=counterparty_email,
         due_date=due_date, created_by=user, owner=user,
+        external_system=external_system.strip(), external_ref=external_ref.strip(),
         fast_track=qualifies_for_fast_track(template, agency_ref, counterparty_email),
         token_expires_at=timezone.now() + timedelta(days=PORTAL_LINK_DAYS),
     )
@@ -172,6 +174,15 @@ def start_case(template, user, title, agency_ref='', subject=None,
     log_audit(user, 'create', 'DiligenceCase', case.pk,
               f'Started case "{case.title}" from template "{template.name}"')
     return case
+
+
+def cases_for_external(external_ref, external_system=''):
+    """Cases carrying a record ID from another system. The hook an
+    integration uses to find a case from the other side."""
+    cases = DiligenceCase.objects.filter(external_ref__iexact=external_ref.strip())
+    if external_system:
+        cases = cases.filter(external_system__iexact=external_system.strip())
+    return cases
 
 
 def cases_for(subject):

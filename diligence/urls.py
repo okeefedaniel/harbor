@@ -9,6 +9,7 @@ urlpatterns = [
     path('cases/', views.CaseListView.as_view(), name='case-list'),
     path('cases/new/', views.CaseCreateView.as_view(), name='case-create'),
     path('cases/<uuid:pk>/', views.CaseDetailView.as_view(), name='case-detail'),
+    path('cases/<uuid:pk>/edit/', views.CaseUpdateView.as_view(), name='case-update'),
     path('cases/<uuid:pk>/transition/', views.CaseTransitionView.as_view(), name='case-transition'),
     path('cases/<uuid:pk>/link/rotate/', views.CaseRotateLinkView.as_view(), name='case-rotate-link'),
     path('cases/<uuid:pk>/link/send/', views.CaseSendLinkView.as_view(), name='case-send-link'),

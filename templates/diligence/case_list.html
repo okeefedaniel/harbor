@@ -13,6 +13,11 @@
   </div>
 </div>
 
+<form method="get" class="mb-3 d-flex gap-2">
+  <input type="search" name="q" value="{{ query }}" class="form-control form-control-sm" style="max-width: 320px;" placeholder="{% trans 'Search title, party or record ID' %}" aria-label="{% trans 'Search cases' %}">
+  <button type="submit" class="btn btn-sm btn-outline-secondary">{% trans "Search" %}</button>
+</form>
+
 <div class="mb-3 d-flex gap-2 flex-wrap">
   {% for value, label in statuses %}
   <a href="?status={{ value }}" class="btn btn-sm {% if status_filter == value %}btn-secondary{% else %}btn-outline-secondary{% endif %}">{{ label }}</a>
@@ -41,7 +46,7 @@
           <tr data-href="{{ case.get_absolute_url }}">
             <td>
               <a href="{{ case.get_absolute_url }}" class="fw-semibold text-decoration-none">{{ case.title }}</a>
-              <div class="small text-muted">{{ case.template.name }}</div>
+              <div class="small text-muted">{{ case.template.name }}{% if case.external_label %} &middot; {{ case.external_label }}{% endif %}</div>
             </td>
             <td class="text-muted">{{ case.counterparty_name|default:"—" }}</td>
             <td class="text-muted">{{ case.current_stage.name|default:"—" }}</td>

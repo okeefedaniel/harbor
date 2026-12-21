@@ -51,7 +51,7 @@
           <tr data-href="{{ row.case.get_absolute_url }}">
             <td>
               <a href="{{ row.case.get_absolute_url }}" class="fw-semibold text-decoration-none">{{ row.case.title }}</a>
-              <div class="small text-muted">{{ row.case.counterparty_name|default:row.case.template.name }}{% if row.case.fast_track %} &middot; <i class="bi bi-lightning-charge"></i> {% trans "priority" %}{% endif %}</div>
+              <div class="small text-muted">{{ row.case.counterparty_name|default:row.case.template.name }}{% if row.case.external_label %} &middot; {{ row.case.external_label }}{% endif %}{% if row.case.fast_track %} &middot; <i class="bi bi-lightning-charge"></i> {% trans "priority" %}{% endif %}</div>
             </td>
             <td>{{ row.action }}</td>
             <td class="text-muted">{{ row.case.owner.get_full_name|default:row.case.owner|default:"—" }}</td>
@@ -90,7 +90,7 @@
           <tr data-href="{{ row.case.get_absolute_url }}">
             <td>
               <a href="{{ row.case.get_absolute_url }}" class="fw-semibold text-decoration-none">{{ row.case.title }}</a>
-              <div class="small text-muted">{{ row.case.counterparty_name|default:row.case.template.name }}{% if row.case.fast_track %} &middot; <i class="bi bi-lightning-charge"></i> {% trans "priority" %}{% endif %}</div>
+              <div class="small text-muted">{{ row.case.counterparty_name|default:row.case.template.name }}{% if row.case.external_label %} &middot; {{ row.case.external_label }}{% endif %}{% if row.case.fast_track %} &middot; <i class="bi bi-lightning-charge"></i> {% trans "priority" %}{% endif %}</div>
             </td>
             <td class="text-muted">{% blocktrans count n=row.outstanding %}{{ n }} item{% plural %}{{ n }} items{% endblocktrans %}{% if row.rejected %} &middot; {% blocktrans count n=row.rejected %}{{ n }} sent back{% plural %}{{ n }} sent back{% endblocktrans %}{% endif %}</td>
             <td class="text-muted">{{ row.case.owner.get_full_name|default:row.case.owner|default:"—" }}</td>

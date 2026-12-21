@@ -235,6 +235,17 @@ class DiligenceCase(WorkflowModelMixin, KeelBaseModel):
     subject_object_id = models.CharField(max_length=255, blank=True)
     subject = GenericForeignKey('subject_content_type', 'subject_object_id')
 
+    # Where this case lives in another system of record (a grants management
+    # system, for example). Stored as plain text: no connection is implied.
+    external_system = models.CharField(
+        _('external system'), max_length=60, blank=True,
+        help_text=_('The other system this case relates to, for example "EUNA".'),
+    )
+    external_ref = models.CharField(
+        _('external record ID'), max_length=120, blank=True, db_index=True,
+        help_text=_('The record number in that system.'),
+    )
+
     # The outside party supplying documents. Plain fields, not a user account.
     counterparty_name = models.CharField(max_length=255, blank=True)
     counterparty_email = models.EmailField(blank=True)
@@ -275,6 +286,11 @@ class DiligenceCase(WorkflowModelMixin, KeelBaseModel):
 
     def get_absolute_url(self):
         return reverse('diligence:case-detail', kwargs={'pk': self.pk})
+
+    @property
+    def external_label(self):
+        """'EUNA 2027-00418', or '' when the case has no external record."""
+        return ' '.join(part for part in (self.external_system, self.external_ref) if part)
 
     # -- outside link ------------------------------------------------------
     def get_portal_path(self):

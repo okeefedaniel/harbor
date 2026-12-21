@@ -43,7 +43,7 @@ class CaseStageInline(admin.TabularInline):
 class DiligenceCaseAdmin(admin.ModelAdmin):
     list_display = ['title', 'template', 'status', 'counterparty_name', 'due_date', 'created_at']
     list_filter = ['status', 'template']
-    search_fields = ['title', 'counterparty_name']
+    search_fields = ['title', 'counterparty_name', 'external_ref']
     # The outside link is a credential: keep it out of the admin.
     exclude = ['access_token']
     readonly_fields = ['status', 'completed_at']
