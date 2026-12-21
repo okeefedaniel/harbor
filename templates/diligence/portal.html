@@ -107,13 +107,19 @@
       <div class="small text-muted mt-2">{% trans "Received:" %} {{ item.documents.all.0.filename }}</div>
       {% endif %}
 
+      {% if item.status == 'accepted' and item.was_auto_accepted %}
+      <div class="small text-success mt-2"><i class="bi bi-check2-circle"></i> {% trans "Checked and accepted. Nothing more is needed for this item." %}</div>
+      {% endif %}
+      {% if item.status == 'submitted' and item.ai_review.registry.applicant_message %}
+      <div class="alert alert-warning mt-3 mb-0">{{ item.ai_review.registry.applicant_message }} {% trans "You can correct it below." %}</div>
+      {% endif %}
       {% if item.status == 'submitted' %}
-        {% if item.ai_assessment == 'appears_to_meet' %}
+        {% if item.is_pre_verified %}
         <div class="small text-success mt-2"><i class="bi bi-check2-circle"></i> {% trans "Checked: this looks right. A reviewer will confirm it." %}</div>
-        {% elif item.ai_assessment == 'appears_deficient' %}
+        {% elif item.ai_assessment == 'appears_deficient' and item.ai_review.missing %}
         <div class="alert alert-warning mt-3 mb-0">
           <strong>{% trans "Worth a second look before a reviewer sees it." %}</strong>
-          {% if item.ai_review.missing %}{% trans "Our automated check could not find:" %}<ul class="mb-1 ps-3">{% for m in item.ai_review.missing %}<li>{{ m }}</li>{% endfor %}</ul>{% endif %}
+          {% trans "Our automated check could not find:" %}<ul class="mb-1 ps-3">{% for m in item.ai_review.missing %}<li>{{ m }}</li>{% endfor %}</ul>
           {% trans "If that is right, replace it below and save yourself a round trip. If not, leave it: a person makes the decision." %}
         </div>
         {% endif %}

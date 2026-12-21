@@ -14,9 +14,8 @@ A configurable diligence and document-collection engine.
   note), managers can waive, and stages can require a manager sign-off. A case
   cannot be completed until every required item is accepted or waived and
   every required sign-off is given.
-- **AI pre-check** (optional): when an Anthropic key is configured, a reviewer
-  can ask whether a submission appears to meet the requirement. The result is
-  advisory and never changes an item's status.
+- **Automated checks**: submissions are read, verified against registries and
+  screened for tampering as they arrive. See "Automated checks" below.
 
 ## Staff dashboard
 
@@ -42,14 +41,50 @@ pre-check, gets a decision within about a day and is pleasantly surprised.
   outside item is in and runs for `fast_track_target_hours` (default 24).
   Sending an item back stops it; the corrected item restarts it. Staff see
   the goal on the dashboard and get a nudge when it is close or has passed.
-- **AI pre-check on arrival**: documents and written answers are checked as
-  they are submitted, for every case. The outside party sees the result
-  immediately and can replace a document before a reviewer opens it.
-- **One-click confirmation**: a reviewer accepts every pre-verified item in a
-  single action. A person always makes the decision; staff verifications and
-  manager sign-off are never automated.
 - **Scorecard**: the dashboard shows the share of priority decisions made
   inside the goal over the last 90 days.
+
+## Automated checks
+
+Every document and written answer is checked as it arrives
+(`diligence/checks.py`), and the outcome decides who handles it.
+
+1. **Read.** PDFs, including scans, and photos (PNG, JPEG, GIF, WebP) go to
+   the model as they are. Word, Excel and text files are read as text. Other
+   types (TIFF, legacy .doc/.xls) cannot be read and go to a person.
+2. **Verify.** A requirement can name a registry (`diligence/registry.py`).
+   The fields read from the submission are confirmed against it.
+   - `ct_business_active`: the Secretary of the State business registry on
+     data.ct.gov. Public, refreshed nightly.
+   - `ct_dmv_license_active`: a placeholder. There is no public DMV lookup,
+     so it always reports "unavailable" and a person verifies the license.
+   - Add others with `DILIGENCE_VERIFIERS`.
+3. **Look for tampering.** File forensics that involve no model: PDFs
+   produced by image-editing software, AI-generator metadata, and an
+   identical file submitted for a different outside party in the same agency.
+   The model also reports concrete signs of alteration it can point to.
+
+**Who reviews** is the template's `review_mode`:
+
+- `exceptions` (default): an item with no issue is accepted automatically and
+  recorded as such. Anything else goes to a person with the reasons listed,
+  and the case owner is notified.
+- `all`: a person confirms every item, in one click for the clean ones.
+
+An item is never accepted automatically when it is marked "always reviewed by
+a person", when it has no review guidance to check against, when a registry
+is unavailable, or when the model does not answer. Staff verifications and
+manager sign-offs are always done by people.
+
+**Limits worth knowing.** "No issues found" is not proof a document is
+genuine: a careful forgery with clean metadata can pass a visual read. The
+dependable defences are the registry checks, which confirm facts at the
+source, and the items kept with a person. Signs of alteration are shown to
+staff only, never to the outside party. A document can also contain text
+aimed at the model; the prompt treats submissions as untrusted, but that is
+a reason to keep high-risk items with a person.
+
+Uploads are sent to the Anthropic API to be read.
 
 ## Tracking page
 

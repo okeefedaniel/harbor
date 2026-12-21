@@ -43,7 +43,7 @@
       <div class="card-body d-flex justify-content-between align-items-center gap-3 flex-wrap">
         <div>
           <div class="fw-semibold">{% blocktrans count n=pre_verified_count %}{{ n }} item is pre-verified and needs only your confirmation.{% plural %}{{ n }} items are pre-verified and need only your confirmation.{% endblocktrans %}</div>
-          <div class="small text-muted">{% trans "Attestations on file, and documents the AI pre-check found to meet the requirement. Open any item below to look first." %}</div>
+          <div class="small text-muted">{% trans "Read, checked and verified with no issues. Open any item below to look first." %}</div>
         </div>
         <form method="post" action="{% url 'diligence:case-accept-verified' case.pk %}">{% csrf_token %}<button type="submit" class="btn btn-sm btn-primary text-nowrap">{% blocktrans count n=pre_verified_count %}Accept {{ n }} item{% plural %}Accept all {{ n }}{% endblocktrans %}</button></form>
       </div>
@@ -93,14 +93,25 @@
           {% if item.review_notes %}<div class="small text-muted mt-2">{% trans "Reviewer note:" %} {{ item.review_notes }}</div>{% endif %}
 
           {% if item.ai_review %}
+          {% with r=item.ai_review %}
           <div class="small border rounded p-2 mt-2">
-            <div class="text-muted text-uppercase" style="font-size: .7rem;">{% trans "AI pre-check (advisory)" %}</div>
-            <div class="fw-semibold">{% if item.ai_review.assessment == 'appears_to_meet' %}{% trans "Appears to meet the requirement" %}{% elif item.ai_review.assessment == 'appears_deficient' %}{% trans "Appears deficient" %}{% elif item.ai_review.assessment == 'not_checked' %}{% trans "Could not be checked automatically" %}{% else %}{% trans "Unclear" %}{% endif %}</div>
-            {% if item.ai_review.reason %}<div class="text-muted">{{ item.ai_review.reason }}</div>{% endif %}
-            {% if item.ai_review.findings %}<ul class="mb-1 ps-3">{% for f in item.ai_review.findings %}<li>{{ f }}</li>{% endfor %}</ul>{% endif %}
-            {% if item.ai_review.missing %}<div>{% trans "Possibly missing:" %}</div><ul class="mb-0 ps-3">{% for m in item.ai_review.missing %}<li>{{ m }}</li>{% endfor %}</ul>{% endif %}
-            {% if item.ai_review.truncated %}<div class="text-muted">{% trans "Only the first part of a long document was read." %}</div>{% endif %}
+            <div class="text-muted text-uppercase" style="font-size: .7rem;">{% trans "Automated check" %}</div>
+            <div class="fw-semibold">
+              {% if r.auto_accepted %}{% trans "Read, checked and accepted automatically" %}
+              {% elif r.issues %}{% blocktrans count n=r.issues|length %}Sent to you: {{ n }} issue{% plural %}Sent to you: {{ n }} issues{% endblocktrans %}
+              {% elif r.assessment == 'appears_to_meet' %}{% trans "No issues found" %}
+              {% else %}{% trans "Not checked" %}{% endif %}
+            </div>
+            {% if r.issues %}<ul class="mb-1 ps-3">{% for issue in r.issues %}<li>{{ issue }}</li>{% endfor %}</ul>{% endif %}
+            {% if r.registry %}<div class="mt-1"><span class="text-muted">{% trans "Registry:" %}</span> {{ r.registry.summary }}</div>{% endif %}
+            {% if r.findings %}<div class="mt-1 text-muted">{% trans "What it read:" %}</div><ul class="mb-1 ps-3">{% for f in r.findings %}<li>{{ f }}</li>{% endfor %}</ul>{% endif %}
+            {% if r.missing %}<div class="text-muted">{% trans "Possibly missing:" %}</div><ul class="mb-1 ps-3">{% for m in r.missing %}<li>{{ m }}</li>{% endfor %}</ul>{% endif %}
+            {% if r.extracted %}<div class="text-muted">{% for key, value in r.extracted.items %}{{ key }}: {{ value }}{% if not forloop.last %} &middot; {% endif %}{% endfor %}</div>{% endif %}
+            {% for signal in r.file_signals %}{% if signal.level == 'note' %}<div class="text-muted"><i class="bi bi-info-circle"></i> {{ signal.text }}</div>{% endif %}{% endfor %}
+            {% if not r.issues and not r.auto_accepted and r.assessment == 'appears_to_meet' %}<div class="text-muted mt-1">{% if item.always_human_review %}{% trans "This item is always confirmed by a person." %}{% elif not item.review_guidance %}{% trans "Not accepted automatically because the item has no review guidance to check against." %}{% endif %}</div>{% endif %}
+            <div class="text-muted mt-1" style="font-size: .7rem;">{% trans "No issues found is not proof a document is genuine." %}</div>
           </div>
+          {% endwith %}
           {% endif %}
 
           {% if case.status == 'open' %}
@@ -113,7 +124,7 @@
                 <button type="submit" name="target" value="rejected" class="btn btn-sm btn-outline-secondary">{% trans "Reject" %}</button>
               </form>
               {% if ai_available and item.kind != 'attestation' %}
-              <form method="post" action="{% url 'diligence:requirement-ai-check' item.pk %}">{% csrf_token %}<button type="submit" class="btn btn-sm btn-outline-secondary" title="{% trans 'Ask AI whether this appears to meet the requirement' %}"><i class="bi bi-stars"></i></button></form>
+              <form method="post" action="{% url 'diligence:requirement-ai-check' item.pk %}">{% csrf_token %}<button type="submit" class="btn btn-sm btn-outline-secondary" title="{% trans 'Run the automated check again' %}"><i class="bi bi-arrow-repeat"></i></button></form>
               {% endif %}
             {% elif item.status == 'requested' or item.status == 'rejected' %}
               {% if item.kind == 'staff_check' %}

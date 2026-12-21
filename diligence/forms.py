@@ -1,6 +1,7 @@
 from django import forms
 from django.utils.translation import gettext_lazy as _
 
+from . import registry
 from .models import (
     CaseRequirement,
     DiligenceCase,
@@ -15,6 +16,12 @@ class _BootstrapMixin:
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        if 'registry_check' in self.fields:
+            current = self.fields['registry_check']
+            self.fields['registry_check'] = forms.ChoiceField(
+                choices=registry.choices(), required=False,
+                label=current.label, help_text=current.help_text,
+            )
         for field in self.fields.values():
             widget = field.widget
             if isinstance(widget, forms.CheckboxInput):
@@ -32,7 +39,8 @@ class TemplateForm(_BootstrapMixin, forms.ModelForm):
         model = DiligenceTemplate
         fields = [
             'name', 'description', 'is_active', 'auto_ai_check',
-            'fast_track_min_completed', 'fast_track_target_hours', 'standard_target_days',
+            'review_mode', 'fast_track_min_completed', 'fast_track_target_hours',
+            'standard_target_days',
         ]
 
 
@@ -48,6 +56,7 @@ class RequirementDefinitionForm(_BootstrapMixin, forms.ModelForm):
         fields = [
             'stage', 'label', 'kind', 'responsible', 'is_required', 'instructions',
             'accepted_file_types', 'valid_for_days', 'review_guidance',
+            'registry_check', 'always_human_review',
         ]
 
     def __init__(self, *args, template=None, **kwargs):
@@ -83,7 +92,7 @@ class CaseRequirementForm(_BootstrapMixin, forms.ModelForm):
         model = CaseRequirement
         fields = [
             'stage', 'label', 'kind', 'responsible', 'is_required', 'instructions',
-            'accepted_file_types', 'review_guidance',
+            'accepted_file_types', 'review_guidance', 'registry_check', 'always_human_review',
         ]
 
     def __init__(self, *args, case=None, **kwargs):

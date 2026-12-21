@@ -11,7 +11,7 @@ from diligence.models import DiligenceTemplate, RequirementDefinition, TemplateS
 DOC, ATTEST, INFO, CHECK = 'document', 'attestation', 'information', 'staff_check'
 EXT, INT = 'external', 'internal'
 
-# (label, kind, responsible, required, instructions, file types, valid days, review guidance)
+# (label, kind, responsible, required, instructions, file types, valid days, review guidance[, extras])
 GRANT_LDF = {
     'slug': 'grant-ldf-pre-award-diligence',
     'name': 'Grant and LDF pre-award diligence',
@@ -22,6 +22,11 @@ GRANT_LDF = {
     ),
     'stages': [
         ('Recipient documents', 'Collected from the recipient through the submission link.', False, [
+            ('Connecticut business registration', INFO, EXT, True,
+             'Enter your business name exactly as registered with the Secretary of the State, '
+             'and your business ID (ALEI) if you have it.', '', None,
+             'The business is registered and active with the Connecticut Secretary of the State.',
+             {'registry_check': 'ct_business_active'}),
             ('IRS Form W-9', DOC, EXT, True,
              'Upload a signed W-9 dated within the last 12 months.', 'pdf', None,
              'Legal name and taxpayer ID match the application; form is signed and dated.'),
@@ -46,7 +51,8 @@ GRANT_LDF = {
              'Amount and source of match are stated and signed by an authorized person.'),
             ('Wiring instructions on bank letterhead', DOC, EXT, True,
              'Upload payment instructions on your bank\'s letterhead or a voided check.', 'pdf', None,
-             'Account holder name matches the recipient\'s legal name.'),
+             'Account holder name matches the recipient\'s legal name.',
+             {'always_human_review': True}),
             ('Conflict of interest disclosure', ATTEST, EXT, True,
              'I attest that no officer, director or employee of this organization has an '
              'undisclosed conflict of interest related to this funding.', '', None, ''),
@@ -95,8 +101,10 @@ class Command(BaseCommand):
                     description=description, requires_signoff=signoff,
                 )
                 for r_idx, item in enumerate(items, start=1):
-                    label, kind, who, required, instructions, types, valid_days, guidance = item
+                    label, kind, who, required, instructions, types, valid_days, guidance = item[:8]
+                    extras = item[8] if len(item) > 8 else {}
                     RequirementDefinition.objects.create(
+                        **extras,
                         template=template, stage=stage, order=r_idx * 10, label=label,
                         kind=kind, responsible=who, is_required=required,
                         instructions=instructions, accepted_file_types=types,

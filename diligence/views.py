@@ -73,6 +73,9 @@ def _next_action(case, items, is_manager):
         verified = sum(1 for r in to_review if r.is_pre_verified)
         if verified == len(to_review):
             return _('Confirm %(n)d pre-verified item(s)') % {'n': verified}
+        flagged = sum(1 for r in to_review if r.is_flagged)
+        if flagged:
+            return _('Review %(n)d item(s), %(f)d flagged by the check') % {'n': len(to_review), 'f': flagged}
         return _('Review %(n)d item(s), %(v)d pre-verified') % {'n': len(to_review), 'v': verified}
     checks = [
         r for r in items
@@ -607,8 +610,12 @@ class RequirementAICheckView(StaffRequiredMixin, View):
     def post(self, request, pk):
         requirement = _get_requirement(request, pk)
         try:
-            services.run_ai_precheck(requirement)
-            messages.success(request, _('AI pre-check added. It is advisory; the decision is yours.'))
+            services.run_check(requirement, base_url=_base_url(request))
+            requirement.refresh_from_db()
+            if requirement.status == CaseRequirement.Status.ACCEPTED:
+                messages.success(request, _('Checked with no issues and accepted automatically.'))
+            else:
+                messages.success(request, _('Check complete. See the result on the item.'))
         except ValidationError as exc:
             messages.error(request, _error_text(exc))
         return redirect(requirement.case)

@@ -22,6 +22,9 @@ TYPES = [
     # key, label, description, channels, priority
     ('diligence_item_submitted', 'Diligence item submitted',
      'An outside party submitted an item on one of your cases.', ['in_app'], 'low'),
+    ('diligence_item_flagged', 'Diligence item needs review',
+     'The automated check found an issue with a submission and sent it to a person.',
+     ['in_app', 'email'], 'medium'),
     ('diligence_submission_complete', 'Diligence submission complete',
      'Everything requested from the outside party has arrived and is ready for review.',
      ['in_app', 'email'], 'high'),
@@ -100,6 +103,16 @@ def item_submitted(case, requirement):
         _('%(who)s submitted "%(label)s" on %(case)s.') % {
             'who': requirement.submitted_by_name or _('The outside party'),
             'label': requirement.label, 'case': case.title,
+        },
+    )
+
+
+def item_flagged(case, requirement, issues):
+    notify_staff(
+        'diligence_item_flagged', case,
+        _('Needs review: %(label)s') % {'label': requirement.label},
+        _('"%(label)s" on %(case)s was sent to you for review: %(why)s') % {
+            'label': requirement.label, 'case': case.title, 'why': ' '.join(issues[:3]),
         },
     )
 

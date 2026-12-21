@@ -16,7 +16,7 @@ from django.utils import timezone
 
 from core.models import Agency
 from core.test_helpers import create_test_user
-from diligence import services, timeline
+from diligence import checks, registry, services, timeline
 from diligence.models import (
     CaseDocument,
     DiligenceCase,
@@ -34,9 +34,12 @@ def pdf(name='w9.pdf'):
     return SimpleUploadedFile(name, PDF_BYTES, content_type='application/pdf')
 
 
-def make_template(agency_ref=''):
+def make_template(agency_ref='', review_mode='all'):
+    """Two-stage flow. ``review_mode='all'`` keeps a person on every item, so
+    tests of the manual path are not short-circuited by automatic acceptance."""
     template = DiligenceTemplate.objects.create(
         name='Test flow', slug=services.unique_slug('Test flow'), agency_ref=agency_ref,
+        review_mode=review_mode,
     )
     collect = TemplateStage.objects.create(template=template, order=10, name='Collect')
     approve = TemplateStage.objects.create(
@@ -45,7 +48,8 @@ def make_template(agency_ref=''):
     common = {'template': template}
     RequirementDefinition.objects.create(
         stage=collect, order=10, label='W-9', kind='document', responsible='external',
-        accepted_file_types='pdf', valid_for_days=365, **common,
+        accepted_file_types='pdf,png,docx,tiff', valid_for_days=365,
+        review_guidance='Signed and dated; name matches the outside party.', **common,
     )
     RequirementDefinition.objects.create(
         stage=collect, order=20, label='Conflict attestation', kind='attestation',
@@ -168,7 +172,7 @@ class SubmissionAndReviewTests(DiligenceTestCase):
         with self.assertRaises(ValidationError):
             services.submit_requirement(
                 self.item('W-9'), submitter_name='Pat',
-                uploaded_file=SimpleUploadedFile('w9.docx', b'x'),
+                uploaded_file=SimpleUploadedFile('w9.xlsx', b'x'),
             )
         with self.assertRaises(ValidationError):
             services.submit_requirement(self.item('W-9'), submitter_name='Pat')
@@ -400,12 +404,16 @@ class AIPrecheckTests(DiligenceTestCase):
         with mock.patch('keel.core.ai.get_client', return_value=None):
             with self.assertRaises(ValidationError):
                 services.run_ai_precheck(item)
-        with mock.patch('keel.core.ai.get_client', return_value=object()), \
-                mock.patch('keel.core.ai.call_claude', return_value='not json'):
-            with self.assertRaises(ValidationError):
-                services.run_ai_precheck(item)
         item.refresh_from_db()
         self.assertIsNone(item.ai_review)
+        # A garbled answer is recorded and sent to a person, never treated as a pass.
+        with mock.patch('keel.core.ai.get_client', return_value=object()), \
+                mock.patch('keel.core.ai.call_claude', return_value='not json'):
+            services.run_ai_precheck(item)
+        item.refresh_from_db()
+        self.assertEqual(item.ai_review['assessment'], 'not_checked')
+        self.assertTrue(item.is_flagged)
+        self.assertEqual(item.status, 'submitted')
 
 
 class FastTrackTests(DiligenceTestCase):
@@ -510,7 +518,6 @@ class FastTrackTests(DiligenceTestCase):
         case = self.known_party_case()
         reply = '{"assessment": "appears_to_meet", "findings": [], "missing": []}'
         with mock.patch('diligence.services.ai_available', return_value=True), \
-                mock.patch('diligence.services._document_text', return_value='Form W-9 signed'), \
                 mock.patch('keel.core.ai.get_client', return_value=object()), \
                 mock.patch('keel.core.ai.call_claude', return_value=reply):
             self.client.post(case.get_portal_path(), {
@@ -773,3 +780,355 @@ class TimelineTests(DiligenceTestCase):
         page = self.client.get(self.case.get_portal_path())
         self.assertContains(page, 'Review paused')
         self.assertNotContains(page, 'INTERNAL')
+
+
+def reply(**overrides):
+    """A model answer, as the JSON text the API would return."""
+    import json
+    answer = {
+        'assessment': 'appears_to_meet', 'findings': ['Signed and dated'], 'missing': [],
+        'extracted': {}, 'authenticity_concerns': [],
+    }
+    answer.update(overrides)
+    return json.dumps(answer)
+
+
+class model_says:
+    """Context manager: the automated check is configured and answers ``text``."""
+
+    def __init__(self, text):
+        self.text = text
+
+    def __enter__(self):
+        self.patches = [
+            mock.patch('diligence.services.ai_available', return_value=True),
+            mock.patch('keel.core.ai.get_client', return_value=object()),
+            mock.patch('keel.core.ai.call_claude', return_value=self.text),
+        ]
+        self.call = [p.start() for p in self.patches][2]
+        return self.call
+
+    def __exit__(self, *exc):
+        for p in self.patches:
+            p.stop()
+
+
+def png_bytes(**info):
+    import io
+    from PIL import Image
+    from PIL.PngImagePlugin import PngInfo
+    meta = PngInfo()
+    for key, value in info.items():
+        meta.add_text(key, value)
+    buffer = io.BytesIO()
+    Image.new('RGB', (40, 40), 'white').save(buffer, 'PNG', pnginfo=meta)
+    return buffer.getvalue()
+
+
+def pdf_with_producer(producer):
+    import io
+    from pypdf import PdfWriter
+    writer = PdfWriter()
+    writer.add_blank_page(width=200, height=200)
+    writer.add_metadata({'/Producer': producer})
+    buffer = io.BytesIO()
+    writer.write(buffer)
+    return buffer.getvalue()
+
+
+def docx_bytes(text):
+    import io
+    import zipfile
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, 'w') as archive:
+        archive.writestr('[Content_Types].xml', '<Types/>')
+        archive.writestr('word/document.xml', f'<w:document><w:p><w:t>{text}</w:t></w:p></w:document>')
+    return buffer.getvalue()
+
+
+class AutomatedCheckTests(DiligenceTestCase):
+    """Read everything, verify it, and send only exceptions to a person."""
+
+    def setUp(self):
+        super().setUp()
+        self.auto_template = make_template(review_mode='exceptions')
+        self.case = services.start_case(
+            self.auto_template, self.manager, 'Auto case', agency_ref=str(self.agency.pk),
+            counterparty_name='Acme Corp', counterparty_email='cfo@acme.example',
+        )
+
+    def upload(self, name='w9.pdf', data=PDF_BYTES, content_type='application/pdf', label='W-9'):
+        return self.client.post(self.case.get_portal_path(), {
+            'requirement': str(self.item(label).pk), 'submitter_name': 'Pat Smith',
+            'file': SimpleUploadedFile(name, data, content_type=content_type),
+        })
+
+    def test_clean_document_is_accepted_automatically(self):
+        with model_says(reply()):
+            self.upload()
+        item = self.item('W-9')
+        self.assertEqual(item.status, 'accepted')
+        self.assertIsNone(item.reviewed_by)
+        self.assertTrue(item.was_auto_accepted)
+        self.assertIn('Accepted automatically', item.status_history.first().comment)
+        self.assertEqual(item.expires_on, timezone.localdate() + timedelta(days=365))
+        self.assertContains(self.client.get(self.case.get_portal_path()), 'Checked and accepted')
+
+    def test_attestation_is_accepted_without_any_model(self):
+        self.client.post(self.case.get_portal_path(), {
+            'requirement': str(self.item('Conflict attestation').pk), 'submitter_name': 'Pat Smith',
+        })
+        self.assertEqual(self.item('Conflict attestation').status, 'accepted')
+
+    def test_deficient_document_goes_to_a_person_with_reasons(self):
+        from core.models import Notification
+        with model_says(reply(assessment='appears_deficient', missing=['signature'])):
+            self.upload()
+        item = self.item('W-9')
+        self.assertEqual(item.status, 'submitted')
+        self.assertTrue(item.is_flagged)
+        self.assertIn('Does not appear to meet the requirement.', item.check_issues)
+        self.assertTrue(Notification.objects.filter(recipient=self.manager, title='Needs review: W-9').exists())
+        self.assertContains(self.client.get(self.case.get_portal_path()), 'signature')
+
+    def test_signs_of_alteration_go_to_a_person_and_are_not_shown_to_the_submitter(self):
+        concern = 'Name field uses a different typeface than the rest of the form'
+        with model_says(reply(authenticity_concerns=[concern])):
+            self.upload()
+        item = self.item('W-9')
+        self.assertEqual(item.status, 'submitted')
+        self.assertIn(f'Possible alteration: {concern}', item.check_issues)
+        page = self.client.get(self.case.get_portal_path())
+        self.assertNotContains(page, 'typeface')
+        self.assertNotContains(page, 'alteration')
+        self.login(self.manager)
+        self.assertContains(self.client.get(self.case.get_absolute_url()), 'different typeface')
+
+    def test_always_human_and_missing_guidance_block_automatic_acceptance(self):
+        item = self.item('W-9')
+        item.always_human_review = True
+        item.save()
+        with model_says(reply()):
+            self.upload()
+        self.assertEqual(self.item('W-9').status, 'submitted')
+        self.assertTrue(self.item('W-9').is_pre_verified)
+
+        optional = self.item('Optional letter')
+        self.assertEqual(optional.review_guidance, '')
+        with model_says(reply()):
+            self.upload(label='Optional letter')
+        self.assertEqual(self.item('Optional letter').status, 'submitted')
+
+    def test_confirm_every_item_mode_never_accepts_automatically(self):
+        self.auto_template.review_mode = 'all'
+        self.auto_template.save()
+        with model_says(reply()):
+            self.upload()
+        self.assertEqual(self.item('W-9').status, 'submitted')
+
+    def test_scanned_pdfs_and_photos_are_sent_to_the_model_as_they_are(self):
+        with model_says(reply()) as call:
+            self.upload()
+        blocks = call.call_args.args[2]
+        self.assertEqual(blocks[1]['type'], 'document')
+        self.assertEqual(blocks[1]['source']['media_type'], 'application/pdf')
+        self.assertIn('Outside party on this case: Acme Corp', blocks[0]['text'])
+
+        other = services.start_case(self.auto_template, self.manager, 'Photo', agency_ref=str(self.agency.pk))
+        self.case = other
+        with model_says(reply()) as call:
+            self.upload('w9-photo.png', png_bytes(), 'image/png')
+        block = call.call_args.args[2][1]
+        self.assertEqual((block['type'], block['source']['media_type']), ('image', 'image/png'))
+
+    def test_word_files_are_read_as_text(self):
+        with model_says(reply()) as call:
+            self.upload('w9.docx', docx_bytes('Form W-9 signed by Pat Smith'),
+                        'application/vnd.openxmlformats-officedocument.wordprocessingml.document')
+        self.assertIn('Form W-9 signed by Pat Smith', call.call_args.args[2][1]['text'])
+
+    def test_unreadable_file_goes_to_a_person(self):
+        item = self.item('W-9')
+        services.submit_requirement(
+            item, submitter_name='Pat',
+            uploaded_file=SimpleUploadedFile('w9.pdf', PDF_BYTES, content_type='application/pdf'),
+        )
+        document = item.documents.first()
+        document.filename = 'w9.tiff'
+        document.save()
+        with model_says(reply()) as call:
+            services.run_check(item)
+        call.assert_not_called()
+        item.refresh_from_db()
+        self.assertEqual(item.ai_review['assessment'], 'not_checked')
+        self.assertTrue(item.is_flagged)
+        self.assertEqual(item.status, 'submitted')
+
+    def test_no_answer_from_the_model_is_never_a_pass(self):
+        with model_says(None):
+            self.upload()
+        item = self.item('W-9')
+        self.assertEqual(item.status, 'submitted')
+        self.assertTrue(item.is_flagged)
+
+
+class FileForensicsTests(DiligenceTestCase):
+    def document_for(self, case, name, data):
+        item = case.requirements.get(label='W-9')
+        services.submit_requirement(
+            item, submitter_name='Pat', uploaded_file=SimpleUploadedFile(name, data),
+        )
+        return item.documents.first()
+
+    def levels(self, document):
+        return [(s['level'], s['text']) for s in checks.file_signals(document, checks.read_bytes(document))]
+
+    def test_upload_is_fingerprinted(self):
+        document = self.document_for(self.case, 'w9.pdf', PDF_BYTES)
+        self.assertEqual(document.sha256, checks.sha256_of(PDF_BYTES))
+
+    def test_same_file_under_a_different_party_is_a_concern(self):
+        self.document_for(self.case, 'w9.pdf', PDF_BYTES)
+        other = services.start_case(
+            self.template, self.manager, 'Someone else', agency_ref=str(self.agency.pk),
+            counterparty_email='owner@different.example',
+        )
+        signals = self.levels(self.document_for(other, 'w9.pdf', PDF_BYTES))
+        self.assertEqual(signals[0][0], 'concern')
+        self.assertIn('different outside party', signals[0][1])
+
+    def test_same_file_from_the_same_party_is_only_a_note(self):
+        self.document_for(self.case, 'w9.pdf', PDF_BYTES)
+        again = services.start_case(
+            self.template, self.manager, 'Next project', agency_ref=str(self.agency.pk),
+            counterparty_email='cfo@acme.example',
+        )
+        self.assertEqual(self.levels(self.document_for(again, 'w9.pdf', PDF_BYTES))[0][0], 'note')
+
+    def test_duplicates_are_not_matched_across_agencies(self):
+        self.document_for(self.case, 'w9.pdf', PDF_BYTES)
+        elsewhere = services.start_case(
+            self.template, self.outsider, 'Elsewhere', agency_ref=str(self.other_agency.pk),
+            counterparty_email='owner@different.example',
+        )
+        self.assertEqual(self.levels(self.document_for(elsewhere, 'w9.pdf', PDF_BYTES)), [])
+
+    def test_pdf_made_in_an_image_editor_is_a_concern(self):
+        document = self.document_for(self.case, 'w9.pdf', pdf_with_producer('Adobe Photoshop 25.0'))
+        self.assertIn(('concern', 'PDF was produced with image-editing software (photoshop).'), self.levels(document))
+
+    def test_online_pdf_editor_is_only_a_note(self):
+        document = self.document_for(self.case, 'w9.pdf', pdf_with_producer('iLovePDF'))
+        self.assertEqual([level for level, _text in self.levels(document)], ['note'])
+
+    def test_ai_generator_metadata_in_an_image_is_a_concern(self):
+        document = self.document_for(self.case, 'w9.png', png_bytes(parameters='a W-9 form, steps: 30'))
+        signals = self.levels(document)
+        self.assertEqual(signals[0][0], 'concern')
+        self.assertIn('AI image generator', signals[0][1])
+
+    def test_ordinary_files_raise_nothing(self):
+        self.assertEqual(self.levels(self.document_for(self.case, 'w9.png', png_bytes())), [])
+
+    def test_forensic_concern_blocks_automatic_acceptance(self):
+        template = make_template(review_mode='exceptions')
+        case = services.start_case(template, self.manager, 'Auto', agency_ref=str(self.agency.pk))
+        with model_says(reply()):
+            self.document_for(case, 'w9.pdf', pdf_with_producer('GIMP 2.10'))
+        item = case.requirements.get(label='W-9')
+        self.assertEqual(item.status, 'submitted')
+        self.assertTrue(any('image-editing' in issue for issue in item.check_issues))
+
+
+class RegistryTests(DiligenceTestCase):
+    ACTIVE = {'name': 'ACME CORP.', 'status': 'Active', 'accountnumber': '1234567', 'business_type': 'Stock'}
+
+    def verify(self, rows, **extracted):
+        verifier = registry.CTBusinessActive()
+        with mock.patch.object(registry.CTBusinessActive, '_fetch', return_value=rows) as fetch:
+            outcome = verifier.verify(extracted, self.case)
+        return outcome, fetch
+
+    def test_active_business_is_verified(self):
+        outcome, fetch = self.verify([self.ACTIVE], business_name='Acme Corp', business_id='1234567')
+        self.assertEqual(outcome['status'], 'verified')
+        self.assertIn("accountnumber = '1234567'", fetch.call_args.args[0])
+
+    def test_inactive_business_is_an_issue_with_a_message_for_the_applicant(self):
+        row = dict(self.ACTIVE, status='Forfeited')
+        outcome, _fetch = self.verify([row], business_name='Acme Corp')
+        self.assertEqual(outcome['status'], 'issue')
+        self.assertIn('FORFEITED', outcome['summary'])
+        self.assertIn('forfeited', outcome['applicant_message'])
+
+    def test_unknown_business_and_name_mismatch_are_issues(self):
+        outcome, _fetch = self.verify([], business_name='Nobody LLC')
+        self.assertEqual(outcome['status'], 'issue')
+        outcome, _fetch = self.verify([self.ACTIVE], business_name='Totally Different Inc', business_id='1234567')
+        self.assertEqual(outcome['status'], 'issue')
+        self.assertIn('does not match', outcome['summary'])
+
+    def test_nothing_to_look_up_is_an_issue_and_makes_no_request(self):
+        outcome, fetch = self.verify([self.ACTIVE])
+        self.assertEqual(outcome['status'], 'issue')
+        fetch.assert_not_called()
+
+    def test_quotes_in_a_name_cannot_break_the_query(self):
+        _outcome, fetch = self.verify([], business_name="O'Brien's LLC")
+        self.assertIn("upper(name) = 'O''BRIEN''S LLC'", fetch.call_args.args[0])
+
+    def test_registry_outage_and_unconnected_dmv_are_unavailable_not_passed(self):
+        with mock.patch.object(registry.CTBusinessActive, '_fetch', side_effect=OSError('down')):
+            outcome = registry.CTBusinessActive().verify({'business_name': 'Acme Corp'}, self.case)
+        self.assertEqual(outcome['status'], 'unavailable')
+        dmv = registry.get('ct_dmv_license_active').verify({'license_number': '123'}, self.case)
+        self.assertEqual(dmv['status'], 'unavailable')
+
+    def registry_case(self):
+        template = make_template(review_mode='exceptions')
+        stage = template.stages.get(name='Collect')
+        RequirementDefinition.objects.create(
+            template=template, stage=stage, order=5, label='Business registration',
+            kind='information', responsible='external', registry_check='ct_business_active',
+            review_guidance='Registered and active with the Secretary of the State.',
+        )
+        return services.start_case(
+            template, self.manager, 'Registry case', agency_ref=str(self.agency.pk),
+            counterparty_name='Acme Corp',
+        )
+
+    def answer(self, case, rows):
+        item = case.requirements.get(label='Business registration')
+        extracted = {'business_name': 'Acme Corp', 'business_id': '1234567'}
+        with model_says(reply(extracted=extracted)) as call, \
+                mock.patch.object(registry.CTBusinessActive, '_fetch', return_value=rows):
+            self.client.post(case.get_portal_path(), {
+                'requirement': str(item.pk), 'submitter_name': 'Pat',
+                'response_text': 'Acme Corp, business ID 1234567',
+            })
+        return case.requirements.get(label='Business registration'), call
+
+    def test_verified_registration_is_accepted_automatically(self):
+        item, call = self.answer(self.registry_case(), [self.ACTIVE])
+        self.assertEqual(item.status, 'accepted')
+        self.assertEqual(item.ai_review['registry']['status'], 'verified')
+        self.assertIn('business_id', call.call_args.args[2][0]['text'])
+
+    def test_inactive_registration_goes_to_a_person_and_tells_the_applicant(self):
+        case = self.registry_case()
+        item, _call = self.answer(case, [dict(self.ACTIVE, status='Dissolved')])
+        self.assertEqual(item.status, 'submitted')
+        self.assertTrue(item.is_flagged)
+        page = self.client.get(case.get_portal_path())
+        self.assertContains(page, 'lists this business as dissolved')
+
+    def test_seeded_template_uses_the_registry_and_guards_wiring_instructions(self):
+        call_command('seed_diligence_templates', verbosity=0)
+        seeded = DiligenceTemplate.objects.get(slug='grant-ldf-pre-award-diligence')
+        self.assertEqual(
+            seeded.requirements.get(label='Connecticut business registration').registry_check,
+            'ct_business_active',
+        )
+        self.assertTrue(
+            seeded.requirements.get(label='Wiring instructions on bank letterhead').always_human_review,
+        )

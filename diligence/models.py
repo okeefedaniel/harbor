@@ -90,6 +90,19 @@ class DiligenceTemplate(KeelBaseModel):
         ),
     )
 
+    review_mode = models.CharField(
+        _('who reviews submissions'), max_length=12,
+        choices=[
+            ('exceptions', _('Accept clean items automatically; people review exceptions')),
+            ('all', _('People confirm every item')),
+        ],
+        default='exceptions',
+        help_text=_(
+            'With automatic acceptance, an item is accepted when it was read, '
+            'checked and verified with no issue. Anything else goes to a person. '
+            'Staff verifications and sign-offs are always done by people.'
+        ),
+    )
     standard_target_days = models.PositiveSmallIntegerField(
         _('standard decision target (days)'), null=True, blank=True,
         help_text=_(
@@ -169,7 +182,18 @@ class RequirementDefinition(KeelBaseModel):
     )
     review_guidance = models.TextField(
         blank=True,
-        help_text=_('What a reviewer should confirm. Also used by the optional AI pre-check.'),
+        help_text=_(
+            'What must be true for this item to be accepted. The automated check '
+            'works from this, and will not accept an item automatically without it.'
+        ),
+    )
+    registry_check = models.CharField(
+        _('verify against a registry'), max_length=50, blank=True,
+        help_text=_('Confirm what was submitted against an authoritative record.'),
+    )
+    always_human_review = models.BooleanField(
+        _('always reviewed by a person'), default=False,
+        help_text=_('Never accept this item automatically, however clean it looks.'),
     )
 
     class Meta:
@@ -412,6 +436,8 @@ class CaseRequirement(WorkflowModelMixin, KeelBaseModel):
     accepted_file_types = models.CharField(max_length=200, blank=True)
     valid_for_days = models.PositiveIntegerField(null=True, blank=True)
     review_guidance = models.TextField(blank=True)
+    registry_check = models.CharField(max_length=50, blank=True)
+    always_human_review = models.BooleanField(default=False)
 
     status = models.CharField(
         max_length=20, choices=Status.choices, default=Status.REQUESTED, db_index=True,
@@ -432,7 +458,7 @@ class CaseRequirement(WorkflowModelMixin, KeelBaseModel):
     expires_on = models.DateField(null=True, blank=True)
     ai_review = models.JSONField(
         null=True, blank=True,
-        help_text=_('Advisory result of the optional AI pre-check. Never a decision.'),
+        help_text=_('Result of the automated check: what was read, verified and flagged.'),
     )
 
     class Meta:
@@ -459,12 +485,40 @@ class CaseRequirement(WorkflowModelMixin, KeelBaseModel):
         return (self.ai_review or {}).get('assessment', '')
 
     @property
+    def check_issues(self):
+        """Reasons the automated check sent this item to a person."""
+        return list((self.ai_review or {}).get('issues') or [])
+
+    @property
+    def is_clean(self):
+        """Read, checked and verified with nothing found."""
+        if self.kind == RequirementKind.ATTESTATION:
+            return True
+        return self.ai_assessment == 'appears_to_meet' and not self.check_issues
+
+    @property
     def is_pre_verified(self):
-        """Submitted and needing only a person's confirmation: an attestation,
-        or a document or answer the AI pre-check found to meet the requirement."""
-        if self.status != self.Status.SUBMITTED:
+        """Submitted, clean, and waiting only for a person's confirmation."""
+        return self.status == self.Status.SUBMITTED and self.is_clean
+
+    @property
+    def is_flagged(self):
+        """Submitted and sent to a person because the check found something."""
+        return self.status == self.Status.SUBMITTED and bool(self.check_issues)
+
+    @property
+    def was_auto_accepted(self):
+        return bool((self.ai_review or {}).get('auto_accepted'))
+
+    @property
+    def can_auto_accept(self):
+        """Whether policy allows accepting this item without a person."""
+        if self.case.template.review_mode != 'exceptions' or self.always_human_review:
             return False
-        return self.kind == RequirementKind.ATTESTATION or self.ai_assessment == 'appears_to_meet'
+        if self.kind == RequirementKind.ATTESTATION:
+            return True
+        # Without stated criteria the check has nothing to verify against.
+        return bool(self.review_guidance.strip()) and self.is_clean
 
     @property
     def is_external(self):
@@ -488,6 +542,7 @@ class CaseDocument(AbstractAttachment):
         max_length=255, blank=True,
         help_text=_('Name given by an outside party uploading through the link.'),
     )
+    sha256 = models.CharField(max_length=64, blank=True, db_index=True)
 
     class Meta(AbstractAttachment.Meta):
         verbose_name = _('Case Document')

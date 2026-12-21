@@ -28,7 +28,7 @@
 {% if template.description %}<p>{{ template.description }}</p>{% endif %}
 <p class="small text-muted">
   {% if template.fast_track_min_completed %}{% blocktrans with n=template.fast_track_min_completed h=template.fast_track_target_hours %}Known parties: a case for an outside party with {{ n }} or more completed cases starts as a priority, with an internal goal of a decision within {{ h }} hours. Staff can change that on any case, and the outside party is not told.{% endblocktrans %}{% else %}{% trans "Priority is left to staff on each case." %}{% endif %}
-  {% if template.auto_ai_check %}{% trans "Submissions are pre-checked with AI as they arrive." %}{% endif %}
+  {% if template.auto_ai_check %}{% if template.review_mode == 'exceptions' %}{% trans "Submissions are read and checked as they arrive: clean items are accepted automatically and anything with an issue goes to a person." %}{% else %}{% trans "Submissions are read and checked as they arrive, and a person confirms every item." %}{% endif %}{% endif %}
 </p>
 
 {% if not can_edit and can_manage %}
@@ -71,6 +71,7 @@
             <td>
               <div class="fw-semibold">{{ req.label }}</div>
               {% if req.instructions %}<div class="small text-muted">{{ req.instructions|truncatechars:140 }}</div>{% endif %}
+              {% if req.registry_check or req.always_human_review %}<div class="small text-muted">{% if req.registry_check %}<i class="bi bi-database-check"></i> {% trans "registry check" %}{% endif %}{% if req.always_human_review %} <i class="bi bi-person-check"></i> {% trans "always reviewed by a person" %}{% endif %}</div>{% endif %}
             </td>
             <td class="text-muted">{{ req.get_kind_display }}{% if req.accepted_file_types %} <span class="small">({{ req.accepted_file_types }})</span>{% endif %}</td>
             <td class="text-muted">{{ req.get_responsible_display }}</td>
