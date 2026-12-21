@@ -525,7 +525,9 @@ class FastTrackTests(DiligenceTestCase):
         page = self.client.get(case.get_portal_path())
         self.assertContains(page, 'In review')
         self.assertContains(page, 'passed our automated checks')
-        self.assertContains(page, 'Decision expected by')
+        # Priority is internal: the outside party is told nothing about it.
+        for phrase in ('fast track', 'priority', 'Decision expected by'):
+            self.assertNotContains(page, phrase)
         self.assertEqual(services.accept_pre_verified(case, self.staff), 2)
         services.review_requirement(case.requirements.get(label='Debarment check'), self.staff, 'accepted')
         services.sign_off_stage(case.stages.get(name='Approve'), self.manager)
@@ -559,11 +561,23 @@ class FastTrackTests(DiligenceTestCase):
         self.case.refresh_from_db()
         services.set_fast_track(self.case, self.manager, True)
         self.assertIsNotNone(self.case.decision_due_at)
+        # Informal: any staff member can change it, not only managers.
         self.login(self.staff)
         response = self.client.post(
             reverse('diligence:case-fast-track', kwargs={'pk': self.case.pk}), {'enabled': '0'},
         )
-        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.status_code, 302)
+        self.case.refresh_from_db()
+        self.assertFalse(self.case.fast_track)
+        self.assertIsNone(self.case.decision_due_at)
+
+    def test_known_party_is_welcomed_back_without_any_promise(self):
+        first_timer = self.client.get(self.case.get_portal_path())
+        self.assertNotContains(first_timer, 'Welcome back')
+        page = self.client.get(self.known_party_case().get_portal_path())
+        self.assertContains(page, 'Welcome back')
+        for phrase in ('fast track', 'priority', 'hours'):
+            self.assertNotContains(page, phrase)
 
 
 class NotificationTests(DiligenceTestCase):
@@ -580,6 +594,16 @@ class NotificationTests(DiligenceTestCase):
         to_party = [m for m in mail.outbox if m.to == ['cfo@acme.example']]
         self.assertEqual(len(to_party), 1)
         self.assertIn('We have everything we need', to_party[0].subject)
+
+    def test_outside_party_email_says_nothing_about_priority(self):
+        from django.core import mail
+        self.case.fast_track = True
+        self.case.save()
+        services.submit_requirement(self.item('W-9'), submitter_name='Pat', uploaded_file=pdf())
+        services.submit_requirement(self.item('Conflict attestation'), submitter_name='Pat')
+        body = [m for m in mail.outbox if m.to == ['cfo@acme.example']][0].body
+        for phrase in ('fast track', 'priority', 'track record'):
+            self.assertNotIn(phrase, body)
 
     def test_rejection_emails_the_outside_party_with_the_reason(self):
         from django.core import mail
@@ -609,8 +633,8 @@ class NotificationTests(DiligenceTestCase):
         self.assertEqual(services.run_sla_alerts(now=due + timedelta(minutes=5))['overdue'], 1)
         self.assertEqual(services.run_sla_alerts(now=due + timedelta(hours=5)), {'due_soon': 0, 'overdue': 0})
         titles = self.notifications_for(self.manager)
-        self.assertIn('Decision due soon: Acme Corp award', titles)
-        self.assertIn('Decision overdue: Acme Corp award', titles)
+        self.assertIn('Priority goal approaching: Acme Corp award', titles)
+        self.assertIn('Priority goal passed: Acme Corp award', titles)
 
     def test_tick_command_runs_clean(self):
         call_command('diligence_tick', verbosity=0)
@@ -685,13 +709,18 @@ class TimelineTests(DiligenceTestCase):
         self.assertEqual(view['headline'], 'Waiting on 2 items from you')
         self.assertIsNone(view['when'])
 
-    def test_fast_track_expectation_is_the_decision_deadline(self):
+    def test_priority_goal_is_never_shown_to_the_outside_party(self):
         self.case.fast_track = True
         self.case.save()
         self.send_everything()
+        self.assertIsNotNone(self.case.decision_due_at)
         view = timeline.build(self.case)['expectation']
-        self.assertEqual(view['when'], self.case.decision_due_at)
-        self.assertFalse(view.get('approximate'))
+        self.assertIsNone(view['when'])
+        self.template.standard_target_days = 5
+        self.template.save()
+        case = DiligenceCase.objects.get(pk=self.case.pk)
+        view = timeline.build(case)['expectation']
+        self.assertEqual(view['when'], case.submission_complete_at + timedelta(days=5))
 
     def test_standard_expectation_uses_the_stated_target(self):
         self.template.standard_target_days = 5

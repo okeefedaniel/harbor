@@ -75,15 +75,19 @@ class DiligenceTemplate(KeelBaseModel):
         help_text=_('Documents and written answers get an advisory AI pre-check on arrival. People still decide.'),
     )
     fast_track_min_completed = models.PositiveSmallIntegerField(
-        _('completed cases needed for fast track'), default=2,
+        _('completed cases before a party is treated as known'), default=2,
         help_text=_(
-            'An outside party with at least this many completed cases is put on '
-            'the fast track. Set to 0 to turn fast track off.'
+            'A new case for an outside party with at least this many completed '
+            'cases starts as a priority. Staff can change that on any case. '
+            'Set to 0 to leave it entirely to staff.'
         ),
     )
     fast_track_target_hours = models.PositiveSmallIntegerField(
-        _('fast-track decision target (hours)'), default=24,
-        help_text=_('Hours from a complete submission to a decision, for fast-track cases.'),
+        _('priority decision goal (hours)'), default=24,
+        help_text=_(
+            'Internal goal, never shown to the outside party: hours from a '
+            'complete submission to a decision on a priority case.'
+        ),
     )
 
     standard_target_days = models.PositiveSmallIntegerField(
@@ -218,10 +222,13 @@ class DiligenceCase(WorkflowModelMixin, KeelBaseModel):
     )
     fast_track = models.BooleanField(
         default=False,
-        help_text=_('Known party with a track record: decision targeted within the template\'s fast-track window.'),
+        help_text=_(
+            'Internal priority for a party staff know and trust. An informal '
+            'goal for staff, not a promise to the outside party.'
+        ),
     )
-    # The decision clock. It starts when every required outside item is in and
-    # stops again if something is sent back for correction.
+    # Internal goal for priority cases. The clock starts when every required
+    # outside item is in and stops again if something is sent back.
     submission_complete_at = models.DateTimeField(null=True, blank=True)
     decision_due_at = models.DateTimeField(null=True, blank=True, db_index=True)
     sla_alert_level = models.PositiveSmallIntegerField(default=0)
@@ -299,17 +306,17 @@ class DiligenceCase(WorkflowModelMixin, KeelBaseModel):
 
     @property
     def clock_label(self):
-        """'5h 20m left' or 'Overdue by 2h 05m'. Empty when no clock is running."""
+        """'5h 20m left' or 'Past goal by 2h 05m'. Empty when no clock is running."""
         left = self.seconds_left
         if left is None:
             return ''
         hours, minutes = divmod(abs(left) // 60, 60)
         span = f'{hours}h {minutes:02d}m'
-        return _('Overdue by %(span)s') % {'span': span} if left < 0 else _('%(span)s left') % {'span': span}
+        return _('Past goal by %(span)s') % {'span': span} if left < 0 else _('%(span)s left') % {'span': span}
 
     @property
     def decided_within_target(self):
-        """For a completed fast-track case: was the decision inside the window?"""
+        """For a completed priority case: was the decision inside the goal?"""
         if not (self.completed_at and self.decision_due_at):
             return None
         return self.completed_at <= self.decision_due_at

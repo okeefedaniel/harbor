@@ -1,4 +1,4 @@
-"""Keep fast-track cases moving: pre-check new submissions and watch the clock.
+"""Keep priority cases moving: pre-check new submissions and watch the clock.
 
 Safe to run as often as you like. Each alert is sent once per case.
 """
@@ -15,7 +15,7 @@ from diligence import services
     owner='harbor',
     notes=(
         'Runs the AI pre-check on submissions that arrived without one and sends '
-        'due-soon / overdue alerts for fast-track cases. Idempotent via '
+        'goal-approaching / goal-passed nudges for priority cases. Idempotent via '
         'CaseRequirement.ai_review and DiligenceCase.sla_alert_level.'
     ),
 )
@@ -31,5 +31,5 @@ class Command(BaseCommand):
         alerts = services.run_sla_alerts()
         self.stdout.write(
             f"Pre-checked {checked} submission(s); "
-            f"{alerts['due_soon']} due-soon and {alerts['overdue']} overdue alert(s)."
+            f"{alerts['due_soon']} goal-approaching and {alerts['overdue']} goal-passed nudge(s)."
         )

@@ -1,6 +1,10 @@
 """The outside party's tracking view: where the request is, what has
 happened, and when to expect a decision.
 
+Priority handling is internal and informal, so it never appears here: every
+outside party is given the same standard expectation, and a priority case
+simply finishes sooner than they were told.
+
 Everything here is safe to show someone outside the organization. It never
 includes staff names, internal notes, or the individual checks staff perform:
 internal work appears only as a stage that is upcoming, in progress or done.
@@ -55,10 +59,6 @@ def _stage_finished_at(stage):
 
 def _waiting_detail(case, days, basis):
     """What to expect once the outside party has sent everything."""
-    if case.fast_track:
-        return _(
-            'You are on the fast track: a decision within %(hours)d hours of your last item.'
-        ) % {'hours': case.template.fast_track_target_hours}
     if days and basis == 'target':
         return ngettext(
             'Once everything is in, our target for a decision is %(days)d day.',
@@ -99,11 +99,6 @@ def expectation(case, outstanding):
             'detail': detail, 'when': None, 'tone': 'info',
         }
 
-    if case.decision_due_at:
-        return {
-            'headline': _('In review'), 'when': case.decision_due_at, 'tone': 'success',
-            'detail': _('Decision expected by'), 'late': case.decision_due_at < timezone.now(),
-        }
     if days and case.submission_complete_at:
         estimate = case.submission_complete_at + timedelta(days=days)
         return {

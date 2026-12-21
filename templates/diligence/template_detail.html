@@ -27,7 +27,7 @@
 
 {% if template.description %}<p>{{ template.description }}</p>{% endif %}
 <p class="small text-muted">
-  {% if template.fast_track_min_completed %}{% blocktrans with n=template.fast_track_min_completed h=template.fast_track_target_hours %}Fast track: outside parties with {{ n }} or more completed cases get a decision target of {{ h }} hours from a complete submission.{% endblocktrans %}{% else %}{% trans "Fast track is off for this template." %}{% endif %}
+  {% if template.fast_track_min_completed %}{% blocktrans with n=template.fast_track_min_completed h=template.fast_track_target_hours %}Known parties: a case for an outside party with {{ n }} or more completed cases starts as a priority, with an internal goal of a decision within {{ h }} hours. Staff can change that on any case, and the outside party is not told.{% endblocktrans %}{% else %}{% trans "Priority is left to staff on each case." %}{% endif %}
   {% if template.auto_ai_check %}{% trans "Submissions are pre-checked with AI as they arrive." %}{% endif %}
 </p>
 

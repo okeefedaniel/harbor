@@ -144,7 +144,7 @@ class DashboardView(StaffRequiredMixin, View):
         on_clock = sum(1 for r in ready if r['case'].decision_due_at)
 
         stats = [
-            {'value': on_clock, 'label': _('Fast track on the clock'), 'icon': 'bi-lightning-charge', 'color': 'gold'},
+            {'value': on_clock, 'label': _('Priority, on the clock'), 'icon': 'bi-lightning-charge', 'color': 'gold'},
             {'value': to_review_total, 'label': _('Items to review'), 'icon': 'bi-inbox', 'color': 'blue'},
             {'value': signoffs, 'label': _('Awaiting sign-off'), 'icon': 'bi-pen', 'color': 'purple'},
             {'value': len(waiting), 'label': _('Waiting on outside party'),
@@ -532,11 +532,11 @@ class CaseAssignView(StaffRequiredMixin, View):
         return redirect('diligence:case-detail', pk=pk)
 
 
-class CaseFastTrackView(ManagerRequiredMixin, View):
+class CaseFastTrackView(StaffRequiredMixin, View):
     def post(self, request, pk):
         case = _get_case(request, pk)
         services.set_fast_track(case, request.user, request.POST.get('enabled') == '1')
-        messages.success(request, _('Fast track updated.'))
+        messages.success(request, _('Priority updated.'))
         return redirect(case)
 
 
@@ -688,7 +688,6 @@ class PortalView(View):
             ),
             'track_record': (
                 services.completed_case_count(case.agency_ref, case.counterparty_email)
-                if case.fast_track else 0
             ),
         }
 

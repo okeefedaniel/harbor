@@ -9,7 +9,7 @@
     <div class="d-flex justify-content-between align-items-start mb-4">
       <div>
         <h1 class="fw-bold mb-1">{{ case.title }}</h1>
-        <p class="text-muted mb-0">{{ case.template.name }}{% if case.subject %} &middot; {{ case.subject }}{% endif %}{% if case.fast_track %} &middot; <i class="bi bi-lightning-charge"></i> {% trans "fast track" %}{% endif %}</p>
+        <p class="text-muted mb-0">{{ case.template.name }}{% if case.subject %} &middot; {{ case.subject }}{% endif %}{% if case.fast_track %} &middot; <i class="bi bi-lightning-charge"></i> {% trans "priority" %}{% endif %}</p>
       </div>
       <div class="d-flex align-items-center gap-2">
         {% if case.status == 'open' and is_manager %}
@@ -161,9 +161,9 @@
         <div class="text-muted small text-uppercase mb-2">{% trans "Status" %}</div>
         <div class="mb-3">{% include "diligence/_status.html" with status=case.status label=case.get_status_display %}</div>
         {% if case.clock_label %}
-        <div class="text-muted small text-uppercase mb-1">{% trans "Decision clock" %}</div>
-        <div class="mb-1">{% if case.is_overdue %}<span class="dl-status-pill dl-status-pill--overdue">{{ case.clock_label }}</span>{% else %}<span class="dl-status-dot dl-status-dot--warning">{{ case.clock_label }}</span>{% endif %}</div>
-        <div class="small text-muted mb-3">{% blocktrans with d=case.decision_due_at|date:"D M j, g:i A" %}Decision due {{ d }}{% endblocktrans %}</div>
+        <div class="text-muted small text-uppercase mb-1">{% trans "Internal goal" %}</div>
+        <div class="mb-1"><span class="dl-status-dot dl-status-dot--{% if case.is_overdue %}danger{% else %}warning{% endif %}">{{ case.clock_label }}</span></div>
+        <div class="small text-muted mb-3">{% blocktrans with d=case.decision_due_at|date:"D M j, g:i A" %}Aim to decide by {{ d }}. The outside party has not been given this time.{% endblocktrans %}</div>
         {% elif case.submission_complete_at and case.status == 'open' %}
         <div class="small text-muted mb-3">{% blocktrans with d=case.submission_complete_at|date:"M j, g:i a" %}Submission complete since {{ d }}{% endblocktrans %}</div>
         {% endif %}
@@ -188,9 +188,9 @@
         <div class="small text-muted mb-2">{{ case.counterparty_email|default:"" }}{% if case.due_date %} &middot; {% blocktrans with d=case.due_date|date:"M j, Y" %}due {{ d }}{% endblocktrans %}{% endif %}</div>
         <div class="small mb-3">
           {% blocktrans count n=track_record %}{{ n }} completed case with you{% plural %}{{ n }} completed cases with you{% endblocktrans %}
-          &middot; {% if case.fast_track %}{% blocktrans with h=case.template.fast_track_target_hours %}fast track, {{ h }}-hour target{% endblocktrans %}{% else %}{% trans "standard review" %}{% endif %}
-          {% if is_manager and case.status == 'open' %}
-          <form method="post" action="{% url 'diligence:case-fast-track' case.pk %}" class="d-inline">{% csrf_token %}<input type="hidden" name="enabled" value="{% if case.fast_track %}0{% else %}1{% endif %}"><button type="submit" class="btn btn-link btn-sm p-0 align-baseline">{% if case.fast_track %}{% trans "Remove fast track" %}{% else %}{% trans "Put on fast track" %}{% endif %}</button></form>
+          &middot; {% if case.fast_track %}{% blocktrans with h=case.template.fast_track_target_hours %}priority, {{ h }}-hour goal{% endblocktrans %}{% else %}{% trans "standard review" %}{% endif %}
+          {% if case.status == 'open' %}
+          <form method="post" action="{% url 'diligence:case-fast-track' case.pk %}" class="d-inline">{% csrf_token %}<input type="hidden" name="enabled" value="{% if case.fast_track %}0{% else %}1{% endif %}"><button type="submit" class="btn btn-link btn-sm p-0 align-baseline">{% if case.fast_track %}{% trans "Remove priority" %}{% else %}{% trans "Make this a priority" %}{% endif %}</button></form>
           {% endif %}
         </div>
         <div class="text-muted small text-uppercase mb-1">{% trans "Submission link" %}</div>

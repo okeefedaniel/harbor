@@ -25,9 +25,9 @@
   </div>
   <div class="small text-muted">
     {% if scorecard.pct is not None %}
-      {% blocktrans with on_time=scorecard.on_time decided=scorecard.decided pct=scorecard.pct days=scorecard.days %}Fast-track decisions inside the target, last {{ days }} days: {{ on_time }} of {{ decided }} ({{ pct }}%){% endblocktrans %}
+      {% blocktrans with on_time=scorecard.on_time decided=scorecard.decided pct=scorecard.pct days=scorecard.days %}Priority decisions inside the goal, last {{ days }} days: {{ on_time }} of {{ decided }} ({{ pct }}%){% endblocktrans %}
     {% else %}
-      {% blocktrans with days=scorecard.days %}No fast-track decisions in the last {{ days }} days yet.{% endblocktrans %}
+      {% blocktrans with days=scorecard.days %}No priority decisions in the last {{ days }} days yet.{% endblocktrans %}
     {% endif %}
   </div>
 </div>
@@ -43,7 +43,7 @@
             <th>{% trans "Case" %}</th>
             <th>{% trans "Next step" %}</th>
             <th>{% trans "Owner" %}</th>
-            <th>{% trans "Decision clock" %}</th>
+            <th>{% trans "Internal goal" %}</th>
           </tr>
         </thead>
         <tbody>
@@ -51,12 +51,12 @@
           <tr data-href="{{ row.case.get_absolute_url }}">
             <td>
               <a href="{{ row.case.get_absolute_url }}" class="fw-semibold text-decoration-none">{{ row.case.title }}</a>
-              <div class="small text-muted">{{ row.case.counterparty_name|default:row.case.template.name }}{% if row.case.fast_track %} &middot; <i class="bi bi-lightning-charge"></i> {% trans "fast track" %}{% endif %}</div>
+              <div class="small text-muted">{{ row.case.counterparty_name|default:row.case.template.name }}{% if row.case.fast_track %} &middot; <i class="bi bi-lightning-charge"></i> {% trans "priority" %}{% endif %}</div>
             </td>
             <td>{{ row.action }}</td>
             <td class="text-muted">{{ row.case.owner.get_full_name|default:row.case.owner|default:"—" }}</td>
             <td>
-              {% if row.case.is_overdue %}<span class="dl-status-pill dl-status-pill--overdue">{{ row.case.clock_label }}</span>
+              {% if row.case.is_overdue %}<span class="dl-status-dot dl-status-dot--danger">{{ row.case.clock_label }}</span>
               {% elif row.case.clock_label %}<span class="dl-status-dot dl-status-dot--warning">{{ row.case.clock_label }}</span>
               {% else %}<span class="text-muted">—</span>{% endif %}
             </td>
@@ -90,7 +90,7 @@
           <tr data-href="{{ row.case.get_absolute_url }}">
             <td>
               <a href="{{ row.case.get_absolute_url }}" class="fw-semibold text-decoration-none">{{ row.case.title }}</a>
-              <div class="small text-muted">{{ row.case.counterparty_name|default:row.case.template.name }}{% if row.case.fast_track %} &middot; <i class="bi bi-lightning-charge"></i> {% trans "fast track" %}{% endif %}</div>
+              <div class="small text-muted">{{ row.case.counterparty_name|default:row.case.template.name }}{% if row.case.fast_track %} &middot; <i class="bi bi-lightning-charge"></i> {% trans "priority" %}{% endif %}</div>
             </td>
             <td class="text-muted">{% blocktrans count n=row.outstanding %}{{ n }} item{% plural %}{{ n }} items{% endblocktrans %}{% if row.rejected %} &middot; {% blocktrans count n=row.rejected %}{{ n }} sent back{% plural %}{{ n }} sent back{% endblocktrans %}{% endif %}</td>
             <td class="text-muted">{{ row.case.owner.get_full_name|default:row.case.owner|default:"—" }}</td>

@@ -27,10 +27,10 @@ TYPES = [
      ['in_app', 'email'], 'high'),
     ('diligence_signoff_needed', 'Diligence sign-off needed',
      'A stage is ready for a manager sign-off.', ['in_app', 'email'], 'medium'),
-    ('diligence_decision_due_soon', 'Diligence decision due soon',
-     'A fast-track case is close to its decision target.', ['in_app', 'email'], 'high'),
-    ('diligence_decision_overdue', 'Diligence decision overdue',
-     'A fast-track case has passed its decision target.', ['in_app', 'email'], 'urgent'),
+    ('diligence_decision_due_soon', 'Diligence priority goal approaching',
+     'A priority case is close to its internal decision goal.', ['in_app', 'email'], 'medium'),
+    ('diligence_decision_overdue', 'Diligence priority goal passed',
+     'A priority case has passed its internal decision goal.', ['in_app', 'email'], 'high'),
     ('diligence_case_completed', 'Diligence case completed',
      'A diligence case you work on was completed.', ['in_app'], 'low'),
 ]
@@ -107,8 +107,8 @@ def item_submitted(case, requirement):
 def submission_complete(case):
     if case.fast_track and case.decision_due_at:
         message = _(
-            'Everything requested for %(case)s has arrived. This is a fast-track '
-            'case: the decision is due by %(due)s.'
+            'Everything requested for %(case)s has arrived. This is a priority '
+            'case: the goal is a decision by %(due)s.'
         ) % {'case': case.title, 'due': _when(case.decision_due_at)}
     else:
         message = _('Everything requested for %(case)s has arrived and is ready for review.') % {
@@ -135,8 +135,8 @@ def signoff_needed(case, stage, actor=None):
 def decision_due_soon(case):
     notify_staff(
         'diligence_decision_due_soon', case,
-        _('Decision due soon: %(case)s') % {'case': case.title},
-        _('The fast-track decision on %(case)s is due by %(due)s.') % {
+        _('Priority goal approaching: %(case)s') % {'case': case.title},
+        _('The goal for a decision on %(case)s is %(due)s.') % {
             'case': case.title, 'due': _when(case.decision_due_at),
         },
         include_managers=True,
@@ -146,8 +146,8 @@ def decision_due_soon(case):
 def decision_overdue(case):
     notify_staff(
         'diligence_decision_overdue', case,
-        _('Decision overdue: %(case)s') % {'case': case.title},
-        _('The fast-track decision on %(case)s was due by %(due)s.') % {
+        _('Priority goal passed: %(case)s') % {'case': case.title},
+        _('The goal for a decision on %(case)s was %(due)s.') % {
             'case': case.title, 'due': _when(case.decision_due_at),
         },
         include_managers=True,
@@ -188,12 +188,20 @@ def _email_party(case, subject, lines):
 
 
 def party_submission_received(case, base_url=''):
-    """The moment that should feel good: everything is in, and here is when to expect an answer."""
-    if case.fast_track and case.decision_due_at:
+    """Confirm that everything is in and say what to expect next."""
+    # Priority handling is internal: every outside party gets the same
+    # standard expectation, so an early decision is a pleasant surprise.
+    from .timeline import typical_review_days
+
+    days, basis = typical_review_days(case)
+    if days and basis == 'target':
         promise = _(
-            'Because of your track record with us, this request is on the fast track. '
-            'You can expect a decision by %(due)s.'
-        ) % {'due': _when(case.decision_due_at)}
+            'It is now with our team for review. Our target for a decision is %(days)d days.'
+        ) % {'days': days}
+    elif days:
+        promise = _(
+            'It is now with our team for review. A decision usually takes about %(days)d days.'
+        ) % {'days': days}
     else:
         promise = _('It is now with our team for review. We will write as soon as there is a decision.')
     link = portal_link(case, base_url)

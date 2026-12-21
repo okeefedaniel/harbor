@@ -25,36 +25,40 @@ something to review, check, sign off or complete, soonest decision first.
 "Waiting on the outside party" lists the rest. Cases have an owner; anyone on
 staff can take one with "Assign to me".
 
-## Fast track
+## Priority for known parties
 
-The goal: a known party who sends everything, and whose submission passes the
-AI pre-check, gets a decision within 24 hours.
+An informal, internal practice rather than a published program. The aim: a
+party staff know, who sends everything and whose submission passes the AI
+pre-check, gets a decision within about a day and is pleasantly surprised.
 
-- **Known party**: when a case starts, the outside party's email is matched
-  against completed cases in the same agency. With at least
-  `fast_track_min_completed` (default 2) the case is fast-tracked. A manager
-  can also set or remove fast track by hand.
-- **Decision clock**: starts when every required outside item is in, and runs
-  for `fast_track_target_hours` (default 24). Sending an item back stops it;
-  the corrected item restarts it.
+- **Nothing is promised.** The outside party is never told a case is a
+  priority and never shown the goal. They see the same standard expectation
+  as everyone else, and a priority case simply finishes early.
+- **Staff discretion.** Any staff member can mark or unmark a case as a
+  priority. As a starting point, a new case for a party with at least
+  `fast_track_min_completed` completed cases (default 2, 0 to disable) begins
+  as one. A returning party gets a short "welcome back" on their page.
+- **Internal goal.** For a priority case a clock starts when every required
+  outside item is in and runs for `fast_track_target_hours` (default 24).
+  Sending an item back stops it; the corrected item restarts it. Staff see
+  the goal on the dashboard and get a nudge when it is close or has passed.
 - **AI pre-check on arrival**: documents and written answers are checked as
-  they are submitted. The outside party sees the result immediately and can
-  replace a document before a reviewer ever opens it.
+  they are submitted, for every case. The outside party sees the result
+  immediately and can replace a document before a reviewer opens it.
 - **One-click confirmation**: a reviewer accepts every pre-verified item in a
   single action. A person always makes the decision; staff verifications and
   manager sign-off are never automated.
-- **Scorecard**: the dashboard shows the share of fast-track decisions made
-  inside the target over the last 90 days.
+- **Scorecard**: the dashboard shows the share of priority decisions made
+  inside the goal over the last 90 days.
 
 ## Tracking page
 
 The submission link doubles as a tracking page for the outside party:
 
-- **Where things stand**: one headline and the expected decision time. On
-  fast track that is the decision deadline. Otherwise it is the template's
-  `standard_target_days`, or, when that is blank, the median of the
-  template's recent decisions once there are at least three. With neither,
-  no date is promised.
+- **Where things stand**: one headline and the expected decision time: the
+  template's `standard_target_days`, or, when that is blank, the median of
+  the template's recent decisions once there are at least three. With
+  neither, no date is promised. Priority never changes what is shown.
 - **Steps**: request opened, everything received, each stage by name, and the
   decision, each marked done, current or upcoming with its time.
 - **Full history**: every item received, accepted or sent back, and each step
@@ -67,17 +71,17 @@ shown; internal work appears only as a stage.
 
 Staff are notified through `keel.notifications`, so each person's channel
 preferences apply: item submitted, submission complete, sign-off needed,
-decision due soon, decision overdue, case completed. Managers are found
+priority goal approaching, priority goal passed, case completed. Managers are found
 through `DILIGENCE_STAFF_RESOLVER`.
 
 The outside party is emailed when everything has been received (with the
-expected decision time on fast track), when an item is sent back, and when the
+standard expectation), when an item is sent back, and when the
 review is complete.
 
 `python manage.py diligence_tick` pre-checks any submission that arrived
-without a check and sends the due-soon and overdue alerts. It is registered
+without a check and sends the priority-goal nudges. It is registered
 with `keel.scheduling` at every 30 minutes but is **not yet wired into
-`.github/workflows/cron.yml`**; until it is, clock alerts will not fire on
+`.github/workflows/cron.yml`**; until it is, those nudges will not fire on
 their own.
 
 ## Setup

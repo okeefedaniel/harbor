@@ -79,10 +79,10 @@
 
   {% if not portal_open and case.status == 'open' %}
   <div class="alert alert-warning">{% trans "This link has expired. If you still need to send something, contact the person who sent it to you." %}</div>
-  {% elif outstanding_count and case.fast_track and portal_open %}
+  {% elif outstanding_count and track_record and portal_open %}
   <div class="alert alert-success">
     <strong>{% trans "Welcome back." %}</strong>
-    {% blocktrans count n=track_record with hours=case.template.fast_track_target_hours %}You have completed {{ n }} project with us, so this request is on the fast track: once everything below is in and checks out, expect a decision within {{ hours }} hours.{% plural %}You have completed {{ n }} projects with us, so this request is on the fast track: once everything below is in and checks out, expect a decision within {{ hours }} hours.{% endblocktrans %}
+    {% trans "Good to be working with you again. You know the routine: send what is listed below and we will take it from there." %}
   </div>
   {% endif %}
 

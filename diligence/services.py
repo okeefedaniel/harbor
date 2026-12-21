@@ -378,7 +378,7 @@ def assign_case(case, user):
 
 
 def set_fast_track(case, user, enabled):
-    """Managers can put a case on, or take it off, the fast track by hand."""
+    """Staff mark a case as a priority, or not, at their own discretion."""
     case.fast_track = enabled
     if case.submission_complete_at:
         case.decision_due_at = (
@@ -388,7 +388,7 @@ def set_fast_track(case, user, enabled):
         case.sla_alert_level = 0
     case.save(update_fields=['fast_track', 'decision_due_at', 'sla_alert_level', 'updated_at'])
     log_audit(user, 'update', 'DiligenceCase', case.pk,
-              f'Fast track turned {"on" if enabled else "off"} for case "{case.title}"')
+              f'Priority turned {"on" if enabled else "off"} for case "{case.title}"')
     return case
 
 
@@ -423,7 +423,7 @@ def transition_case(case, user, target_status, comment=''):
 
 
 def run_sla_alerts(now=None):
-    """Warn, once each, when a fast-track decision is close to or past its target."""
+    """Nudge, once each, when a priority case is close to or past its internal goal."""
     now = now or timezone.now()
     warn_window = timedelta(hours=getattr(settings, 'DILIGENCE_SLA_WARN_HOURS', 6))
     counts = {'due_soon': 0, 'overdue': 0}
@@ -446,7 +446,7 @@ def run_sla_alerts(now=None):
 
 
 def fast_track_scorecard(cases, days=90):
-    """Share of recent fast-track decisions made inside the target window."""
+    """Share of recent priority decisions made inside the internal goal."""
     since = timezone.now() - timedelta(days=days)
     decided = [
         c for c in cases.filter(
