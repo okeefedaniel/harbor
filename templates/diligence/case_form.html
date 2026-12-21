@@ -2,7 +2,7 @@
 {% load i18n %}
 {% block title %}{% trans "Start a case" %}{% endblock %}
 {% block content %}
-{% trans "Start a diligence case" as heading %}{% trans "Start case" as submit_label %}{% url 'diligence:case-list' as back_url %}
+{% trans "Start a diligence case" as heading %}{% trans "Start case" as submit_label %}{% url 'diligence:home' as back_url %}
 {% if subject %}
   {% blocktrans asvar intro with subject=subject %}This case will be attached to: {{ subject }}.{% endblocktrans %}
 {% else %}

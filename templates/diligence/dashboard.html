@@ -1,0 +1,108 @@
+{% extends "base.html" %}
+{% load i18n %}
+
+{% block title %}{% trans "Diligence" %}{% endblock %}
+
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-4">
+  <div>
+    <h1 class="fw-bold mb-1"><i class="bi bi-folder-check me-2"></i>{% trans "Diligence" %}</h1>
+    <p class="text-muted mb-0">{% if view == 'mine' %}{% trans "Cases assigned to you, soonest decision first." %}{% else %}{% trans "Every open case in your agency, soonest decision first." %}{% endif %}</p>
+  </div>
+  <div class="d-flex align-items-center gap-2">
+    <a href="{% url 'diligence:case-create' %}" class="btn btn-sm btn-primary"><i class="bi bi-plus-lg me-1"></i>{% trans "Start a case" %}</a>
+    <a href="{% url 'diligence:case-list' %}" class="btn btn-sm btn-outline-primary" title="{% trans 'All cases' %}"><i class="bi bi-list-ul"></i></a>
+    <a href="{% url 'diligence:template-list' %}" class="btn btn-sm btn-outline-primary" title="{% trans 'Templates' %}"><i class="bi bi-diagram-3"></i></a>
+  </div>
+</div>
+
+{% include "keel/components/stat_cards_row.html" with stats=stats %}
+
+<div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+  <div class="d-flex gap-2">
+    <a href="?view=mine" class="btn btn-sm {% if view == 'mine' %}btn-secondary{% else %}btn-outline-secondary{% endif %}">{% trans "Mine" %}</a>
+    <a href="?view=all" class="btn btn-sm {% if view == 'all' %}btn-secondary{% else %}btn-outline-secondary{% endif %}">{% trans "Everyone's" %}</a>
+  </div>
+  <div class="small text-muted">
+    {% if scorecard.pct is not None %}
+      {% blocktrans with on_time=scorecard.on_time decided=scorecard.decided pct=scorecard.pct days=scorecard.days %}Fast-track decisions inside the target, last {{ days }} days: {{ on_time }} of {{ decided }} ({{ pct }}%){% endblocktrans %}
+    {% else %}
+      {% blocktrans with days=scorecard.days %}No fast-track decisions in the last {{ days }} days yet.{% endblocktrans %}
+    {% endif %}
+  </div>
+</div>
+
+<div class="card border-0 shadow-sm mb-4">
+  <div class="card-header bg-white fw-bold">{% trans "Needs you now" %}</div>
+  <div class="card-body p-0">
+    {% if ready %}
+    <div class="table-responsive">
+      <table class="table table-hover table-clickable align-middle mb-0">
+        <thead class="table-light">
+          <tr>
+            <th>{% trans "Case" %}</th>
+            <th>{% trans "Next step" %}</th>
+            <th>{% trans "Owner" %}</th>
+            <th>{% trans "Decision clock" %}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in ready %}
+          <tr data-href="{{ row.case.get_absolute_url }}">
+            <td>
+              <a href="{{ row.case.get_absolute_url }}" class="fw-semibold text-decoration-none">{{ row.case.title }}</a>
+              <div class="small text-muted">{{ row.case.counterparty_name|default:row.case.template.name }}{% if row.case.fast_track %} &middot; <i class="bi bi-lightning-charge"></i> {% trans "fast track" %}{% endif %}</div>
+            </td>
+            <td>{{ row.action }}</td>
+            <td class="text-muted">{{ row.case.owner.get_full_name|default:row.case.owner|default:"—" }}</td>
+            <td>
+              {% if row.case.is_overdue %}<span class="dl-status-pill dl-status-pill--overdue">{{ row.case.clock_label }}</span>
+              {% elif row.case.clock_label %}<span class="dl-status-dot dl-status-dot--warning">{{ row.case.clock_label }}</span>
+              {% else %}<span class="text-muted">—</span>{% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="text-muted p-4 mb-0">{% trans "Nothing is waiting on you." %}</p>
+    {% endif %}
+  </div>
+</div>
+
+<div class="card border-0 shadow-sm">
+  <div class="card-header bg-white fw-bold">{% trans "Waiting on the outside party" %}</div>
+  <div class="card-body p-0">
+    {% if waiting %}
+    <div class="table-responsive">
+      <table class="table table-hover table-clickable align-middle mb-0">
+        <thead class="table-light">
+          <tr>
+            <th>{% trans "Case" %}</th>
+            <th>{% trans "Still needed" %}</th>
+            <th>{% trans "Owner" %}</th>
+            <th>{% trans "Opened" %}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in waiting %}
+          <tr data-href="{{ row.case.get_absolute_url }}">
+            <td>
+              <a href="{{ row.case.get_absolute_url }}" class="fw-semibold text-decoration-none">{{ row.case.title }}</a>
+              <div class="small text-muted">{{ row.case.counterparty_name|default:row.case.template.name }}{% if row.case.fast_track %} &middot; <i class="bi bi-lightning-charge"></i> {% trans "fast track" %}{% endif %}</div>
+            </td>
+            <td class="text-muted">{% blocktrans count n=row.outstanding %}{{ n }} item{% plural %}{{ n }} items{% endblocktrans %}{% if row.rejected %} &middot; {% blocktrans count n=row.rejected %}{{ n }} sent back{% plural %}{{ n }} sent back{% endblocktrans %}{% endif %}</td>
+            <td class="text-muted">{{ row.case.owner.get_full_name|default:row.case.owner|default:"—" }}</td>
+            <td class="text-muted">{{ row.case.created_at|timesince }} {% trans "ago" %}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="text-muted p-4 mb-0">{% trans "No cases are waiting on anyone outside." %}</p>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

@@ -30,7 +30,10 @@ class _BootstrapMixin:
 class TemplateForm(_BootstrapMixin, forms.ModelForm):
     class Meta:
         model = DiligenceTemplate
-        fields = ['name', 'description', 'is_active']
+        fields = [
+            'name', 'description', 'is_active', 'auto_ai_check',
+            'fast_track_min_completed', 'fast_track_target_hours',
+        ]
 
 
 class StageForm(_BootstrapMixin, forms.ModelForm):

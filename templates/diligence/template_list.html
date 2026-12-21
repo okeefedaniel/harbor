@@ -11,7 +11,7 @@
   </div>
   <div class="d-flex align-items-center gap-2">
     {% if can_manage %}<a href="{% url 'diligence:template-create' %}" class="btn btn-sm btn-primary"><i class="bi bi-plus-lg me-1"></i>{% trans "New template" %}</a>{% endif %}
-    <a href="{% url 'diligence:case-list' %}" class="btn btn-sm btn-outline-primary" title="{% trans 'Cases' %}"><i class="bi bi-folder2-open"></i></a>
+    <a href="{% url 'diligence:home' %}" class="btn btn-sm btn-outline-primary" title="{% trans 'Dashboard' %}"><i class="bi bi-speedometer2"></i></a>
   </div>
 </div>
 

@@ -3,6 +3,8 @@ import logging
 import os
 from datetime import timedelta
 
+from django.conf import settings
+
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ValidationError
 from django.db import transaction
@@ -10,6 +12,8 @@ from django.utils import timezone
 from django.utils.text import slugify
 from django.utils.translation import gettext as _
 from keel.core.audit import log_audit as _keel_log_audit
+
+from . import notifications
 
 from .models import (
     PORTAL_LINK_DAYS,
@@ -20,6 +24,8 @@ from .models import (
     DiligenceTemplate,
     RequirementDefinition,
     RequirementKind,
+    RequirementStatusHistory,
+    Responsible,
     TemplateStage,
 )
 
@@ -56,6 +62,9 @@ def duplicate_template(template, user, agency_ref=''):
     copy = DiligenceTemplate.objects.create(
         name=name, slug=unique_slug(name), description=template.description,
         agency_ref=agency_ref, is_active=True, created_by=user,
+        auto_ai_check=template.auto_ai_check,
+        fast_track_min_completed=template.fast_track_min_completed,
+        fast_track_target_hours=template.fast_track_target_hours,
     )
     for stage in template.stages.all():
         new_stage = TemplateStage.objects.create(
@@ -102,6 +111,21 @@ def move(obj, siblings, direction):
 # ---------------------------------------------------------------------------
 # Cases
 # ---------------------------------------------------------------------------
+def completed_case_count(agency_ref, email):
+    """How many cases this outside party has completed with this agency."""
+    if not email:
+        return 0
+    return DiligenceCase.objects.filter(
+        agency_ref=agency_ref, counterparty_email__iexact=email.strip(),
+        status=DiligenceCase.Status.COMPLETE,
+    ).count()
+
+
+def qualifies_for_fast_track(template, agency_ref, email):
+    needed = template.fast_track_min_completed
+    return needed > 0 and completed_case_count(agency_ref, email) >= needed
+
+
 @transaction.atomic
 def start_case(template, user, title, agency_ref='', subject=None,
                counterparty_name='', counterparty_email='', due_date=None):
@@ -114,7 +138,8 @@ def start_case(template, user, title, agency_ref='', subject=None,
     case = DiligenceCase(
         template=template, title=title, agency_ref=agency_ref,
         counterparty_name=counterparty_name, counterparty_email=counterparty_email,
-        due_date=due_date, created_by=user,
+        due_date=due_date, created_by=user, owner=user,
+        fast_track=qualifies_for_fast_track(template, agency_ref, counterparty_email),
         token_expires_at=timezone.now() + timedelta(days=PORTAL_LINK_DAYS),
     )
     if subject is not None:
@@ -162,16 +187,49 @@ def validate_upload(requirement, uploaded_file):
         )
 
 
+def refresh_clock(case):
+    """Start or stop the decision clock. Returns True when it just started.
+
+    The clock runs while every required outside item is in (submitted,
+    accepted or waived). Sending something back for correction stops it; it
+    restarts, with a fresh window, when the correction arrives.
+    """
+    required = list(CaseRequirement.objects.filter(
+        case=case, is_required=True, responsible=Responsible.EXTERNAL,
+    ))
+    complete = bool(required) and all(r.is_in for r in required)
+    if complete and not case.submission_complete_at:
+        now = timezone.now()
+        case.submission_complete_at = now
+        case.decision_due_at = (
+            now + timedelta(hours=case.template.fast_track_target_hours)
+            if case.fast_track else None
+        )
+        case.sla_alert_level = 0
+        case.save(update_fields=[
+            'submission_complete_at', 'decision_due_at', 'sla_alert_level', 'updated_at',
+        ])
+        return True
+    if not complete and case.submission_complete_at:
+        case.submission_complete_at = None
+        case.decision_due_at = None
+        case.sla_alert_level = 0
+        case.save(update_fields=[
+            'submission_complete_at', 'decision_due_at', 'sla_alert_level', 'updated_at',
+        ])
+    return False
+
+
 @transaction.atomic
-def submit_requirement(requirement, *, user=None, submitter_name='',
-                       uploaded_file=None, response_text=''):
-    """Record a submission from staff (``user``) or the outside link (no user)."""
-    if requirement.case.status != DiligenceCase.Status.OPEN:
+def _record_submission(requirement, user, submitter_name, uploaded_file, response_text):
+    case = requirement.case
+    if case.status != DiligenceCase.Status.OPEN:
         raise ValidationError(_('This case is not open for submissions.'))
-    if requirement.status not in (
+    replacing = requirement.status == CaseRequirement.Status.SUBMITTED
+    if not replacing and requirement.status not in (
         CaseRequirement.Status.REQUESTED, CaseRequirement.Status.REJECTED,
     ):
-        raise ValidationError(_('This item has already been submitted.'))
+        raise ValidationError(_('This item has already been accepted.'))
 
     if requirement.kind == RequirementKind.DOCUMENT:
         if uploaded_file is None:
@@ -206,16 +264,41 @@ def submit_requirement(requirement, *, user=None, submitter_name='',
         'response_text', 'submitted_by', 'submitted_by_name', 'submitted_at',
         'ai_review', 'updated_at',
     ])
-    comment = '' if user else f'Via outside link: {requirement.submitted_by_name}'
-    requirement.transition('submitted', user=user, comment=comment)
+    via = '' if user else f'Via outside link: {requirement.submitted_by_name}'
+    if replacing:
+        # No status change, but the replacement belongs in the item's history.
+        RequirementStatusHistory.objects.create(
+            requirement=requirement, old_status=requirement.status,
+            new_status=requirement.status, changed_by=user,
+            comment=('Replaced. ' + via).strip(),
+        )
+    else:
+        requirement.transition('submitted', user=user, comment=via)
     log_audit(user, 'submit', 'CaseRequirement', requirement.pk,
-              f'Submitted "{requirement.label}" on case "{requirement.case.title}"')
+              f'Submitted "{requirement.label}" on case "{case.title}"')
+
+
+def submit_requirement(requirement, *, user=None, submitter_name='',
+                       uploaded_file=None, response_text='', base_url=''):
+    """Record a submission from staff (``user``) or the outside link (no user).
+
+    An item that is submitted but not yet reviewed can be replaced, so the
+    outside party can fix a problem the pre-check points out straight away.
+    """
+    _record_submission(requirement, user, submitter_name, uploaded_file, response_text)
+    case = requirement.case
+    if case.template.auto_ai_check and getattr(settings, 'DILIGENCE_AI_INLINE', True):
+        auto_check(requirement)
+    if refresh_clock(case):
+        notifications.submission_complete(case)
+        notifications.party_submission_received(case, base_url)
+    elif user is None:
+        notifications.item_submitted(case, requirement)
     return requirement
 
 
 @transaction.atomic
-def review_requirement(requirement, user, target_status, notes=''):
-    """Accept, reject, waive or reopen an item. The workflow enforces roles."""
+def _record_review(requirement, user, target_status, notes):
     if requirement.case.status != DiligenceCase.Status.OPEN:
         raise ValidationError(_('This case is not open.'))
     if (
@@ -243,7 +326,69 @@ def review_requirement(requirement, user, target_status, notes=''):
             stage.save(update_fields=['signed_off_at', 'signed_off_by', 'updated_at'])
     log_audit(user, 'update', 'CaseRequirement', requirement.pk,
               f'Marked "{requirement.label}" {target_status} on case "{requirement.case.title}"')
+
+
+def _stage_awaits_signoff(stage_pk):
+    stage = CaseStage.objects.get(pk=stage_pk)
+    return stage.requires_signoff and not stage.signed_off_at and stage.items_satisfied
+
+
+def review_requirement(requirement, user, target_status, notes='', base_url=''):
+    """Accept, reject, waive or reopen an item. The workflow enforces roles."""
+    stage = requirement.stage
+    was_waiting = _stage_awaits_signoff(stage.pk)
+    _record_review(requirement, user, target_status, notes)
+    case = requirement.case
+    if refresh_clock(case):
+        notifications.submission_complete(case)
+        notifications.party_submission_received(case, base_url)
+    if target_status == CaseRequirement.Status.REJECTED and requirement.is_external:
+        notifications.party_item_rejected(case, requirement, base_url)
+    if not was_waiting and _stage_awaits_signoff(stage.pk):
+        notifications.signoff_needed(case, stage, actor=user)
     return requirement
+
+
+def accept_pre_verified(case, user):
+    """Accept, in one action, every submitted item that needs only confirmation.
+
+    A person still makes the decision: this is the one click that replaces
+    opening each item the pre-check already found in order.
+    """
+    accepted = 0
+    for requirement in CaseRequirement.objects.filter(
+        case=case, status=CaseRequirement.Status.SUBMITTED,
+    ).select_related('case', 'stage'):
+        if requirement.is_pre_verified:
+            note = (
+                'Attestation on file' if requirement.kind == RequirementKind.ATTESTATION
+                else 'Accepted on AI pre-check: appears to meet the requirement'
+            )
+            review_requirement(requirement, user, CaseRequirement.Status.ACCEPTED, note)
+            accepted += 1
+    return accepted
+
+
+def assign_case(case, user):
+    case.owner = user
+    case.save(update_fields=['owner', 'updated_at'])
+    log_audit(user, 'update', 'DiligenceCase', case.pk, f'Took ownership of case "{case.title}"')
+    return case
+
+
+def set_fast_track(case, user, enabled):
+    """Managers can put a case on, or take it off, the fast track by hand."""
+    case.fast_track = enabled
+    if case.submission_complete_at:
+        case.decision_due_at = (
+            case.submission_complete_at + timedelta(hours=case.template.fast_track_target_hours)
+            if enabled else None
+        )
+        case.sla_alert_level = 0
+    case.save(update_fields=['fast_track', 'decision_due_at', 'sla_alert_level', 'updated_at'])
+    log_audit(user, 'update', 'DiligenceCase', case.pk,
+              f'Fast track turned {"on" if enabled else "off"} for case "{case.title}"')
+    return case
 
 
 def sign_off_stage(stage, user):
@@ -270,21 +415,62 @@ def transition_case(case, user, target_status, comment=''):
     case.save(update_fields=['completed_at', 'updated_at'])
     log_audit(user, 'status_change', 'DiligenceCase', case.pk,
               f'Case "{case.title}" moved to {target_status}')
+    if target_status == DiligenceCase.Status.COMPLETE:
+        notifications.case_completed(case, actor=user)
+        notifications.party_case_completed(case)
     return case
+
+
+def run_sla_alerts(now=None):
+    """Warn, once each, when a fast-track decision is close to or past its target."""
+    now = now or timezone.now()
+    warn_window = timedelta(hours=getattr(settings, 'DILIGENCE_SLA_WARN_HOURS', 6))
+    counts = {'due_soon': 0, 'overdue': 0}
+    cases = DiligenceCase.objects.filter(
+        status=DiligenceCase.Status.OPEN, decision_due_at__isnull=False, sla_alert_level__lt=2,
+    ).select_related('owner', 'created_by', 'template')
+    for case in cases:
+        level = 2 if case.decision_due_at <= now else 1 if case.decision_due_at - now <= warn_window else 0
+        if level <= case.sla_alert_level:
+            continue
+        if level == 2:
+            notifications.decision_overdue(case)
+            counts['overdue'] += 1
+        else:
+            notifications.decision_due_soon(case)
+            counts['due_soon'] += 1
+        case.sla_alert_level = level
+        case.save(update_fields=['sla_alert_level', 'updated_at'])
+    return counts
+
+
+def fast_track_scorecard(cases, days=90):
+    """Share of recent fast-track decisions made inside the target window."""
+    since = timezone.now() - timedelta(days=days)
+    decided = [
+        c for c in cases.filter(
+            status=DiligenceCase.Status.COMPLETE, fast_track=True,
+            completed_at__gte=since, decision_due_at__isnull=False,
+        )
+    ]
+    on_time = sum(1 for c in decided if c.decided_within_target)
+    return {
+        'decided': len(decided), 'on_time': on_time, 'days': days,
+        'pct': int(on_time * 100 / len(decided)) if decided else None,
+    }
 
 
 # ---------------------------------------------------------------------------
 # Optional AI pre-check (advisory only)
 # ---------------------------------------------------------------------------
 def ai_available():
-    try:
-        from keel.core.ai import get_client
-    except ImportError:
-        return False
-    try:
-        return get_client() is not None
-    except Exception:
-        return False
+    """Whether a deployment-wide Anthropic key is configured.
+
+    Checked directly so the common "no key" case stays quiet in the logs.
+    """
+    return bool(
+        getattr(settings, 'ANTHROPIC_API_KEY', None) or os.environ.get('ANTHROPIC_API_KEY')
+    )
 
 
 def _document_text(document):
@@ -301,6 +487,43 @@ def _document_text(document):
     except Exception:
         logger.exception('Could not extract text from %s', document.pk)
     return ''
+
+
+def auto_check(requirement):
+    """Pre-check a new submission. Never raises and never changes status.
+
+    When the content cannot be read, that is recorded so the item is not
+    retried forever and the reviewer knows to look by hand.
+    """
+    if requirement.kind not in (RequirementKind.DOCUMENT, RequirementKind.INFORMATION):
+        return None
+    if not ai_available():
+        return None
+    try:
+        return run_ai_precheck(requirement)
+    except ValidationError as exc:
+        requirement.ai_review = {
+            'assessment': 'not_checked',
+            'reason': ' '.join(getattr(exc, 'messages', [str(exc)])),
+            'checked_at': timezone.now().isoformat(),
+        }
+        requirement.save(update_fields=['ai_review', 'updated_at'])
+        return requirement.ai_review
+    except Exception:
+        logger.exception('AI pre-check failed for requirement %s', requirement.pk)
+        return None
+
+
+def process_ai_queue(limit=25):
+    """Pre-check submissions that arrived without one (for the scheduled job)."""
+    if not ai_available():
+        return 0
+    pending = CaseRequirement.objects.filter(
+        status=CaseRequirement.Status.SUBMITTED, ai_review__isnull=True,
+        kind__in=[RequirementKind.DOCUMENT, RequirementKind.INFORMATION],
+        case__status=DiligenceCase.Status.OPEN, case__template__auto_ai_check=True,
+    ).select_related('case')[:limit]
+    return sum(1 for requirement in pending if auto_check(requirement))
 
 
 def run_ai_precheck(requirement):

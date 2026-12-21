@@ -532,3 +532,4 @@ KEEL_TRUSTED_PROXY_COUNT = int(os.environ.get('KEEL_TRUSTED_PROXY_COUNT', '1'))
 # attach one. The engine itself imports nothing from Harbor.
 DILIGENCE_SUBJECT_MODELS = ['applications.application', 'awards.award']
 DILIGENCE_SUBJECT_ACCESS = 'harbor.diligence_hooks.can_access_subject'
+DILIGENCE_STAFF_RESOLVER = 'harbor.diligence_hooks.staff_for_agency'

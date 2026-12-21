@@ -9,7 +9,7 @@
     <div class="d-flex justify-content-between align-items-start mb-4">
       <div>
         <h1 class="fw-bold mb-1">{{ case.title }}</h1>
-        <p class="text-muted mb-0">{{ case.template.name }}{% if case.subject %} &middot; {{ case.subject }}{% endif %}</p>
+        <p class="text-muted mb-0">{{ case.template.name }}{% if case.subject %} &middot; {{ case.subject }}{% endif %}{% if case.fast_track %} &middot; <i class="bi bi-lightning-charge"></i> {% trans "fast track" %}{% endif %}</p>
       </div>
       <div class="d-flex align-items-center gap-2">
         {% if case.status == 'open' and is_manager %}
@@ -37,6 +37,18 @@
         {% endif %}
       </div>
     </div>
+
+    {% if pre_verified_count and case.status == 'open' %}
+    <div class="card border-0 shadow-sm mb-4">
+      <div class="card-body d-flex justify-content-between align-items-center gap-3 flex-wrap">
+        <div>
+          <div class="fw-semibold">{% blocktrans count n=pre_verified_count %}{{ n }} item is pre-verified and needs only your confirmation.{% plural %}{{ n }} items are pre-verified and need only your confirmation.{% endblocktrans %}</div>
+          <div class="small text-muted">{% trans "Attestations on file, and documents the AI pre-check found to meet the requirement. Open any item below to look first." %}</div>
+        </div>
+        <form method="post" action="{% url 'diligence:case-accept-verified' case.pk %}">{% csrf_token %}<button type="submit" class="btn btn-sm btn-primary text-nowrap">{% blocktrans count n=pre_verified_count %}Accept {{ n }} item{% plural %}Accept all {{ n }}{% endblocktrans %}</button></form>
+      </div>
+    </div>
+    {% endif %}
 
     {% for stage in case.stages.all %}
     <div class="card border-0 shadow-sm mb-4">
@@ -83,7 +95,8 @@
           {% if item.ai_review %}
           <div class="small border rounded p-2 mt-2">
             <div class="text-muted text-uppercase" style="font-size: .7rem;">{% trans "AI pre-check (advisory)" %}</div>
-            <div class="fw-semibold">{% if item.ai_review.assessment == 'appears_to_meet' %}{% trans "Appears to meet the requirement" %}{% elif item.ai_review.assessment == 'appears_deficient' %}{% trans "Appears deficient" %}{% else %}{% trans "Unclear" %}{% endif %}</div>
+            <div class="fw-semibold">{% if item.ai_review.assessment == 'appears_to_meet' %}{% trans "Appears to meet the requirement" %}{% elif item.ai_review.assessment == 'appears_deficient' %}{% trans "Appears deficient" %}{% elif item.ai_review.assessment == 'not_checked' %}{% trans "Could not be checked automatically" %}{% else %}{% trans "Unclear" %}{% endif %}</div>
+            {% if item.ai_review.reason %}<div class="text-muted">{{ item.ai_review.reason }}</div>{% endif %}
             {% if item.ai_review.findings %}<ul class="mb-1 ps-3">{% for f in item.ai_review.findings %}<li>{{ f }}</li>{% endfor %}</ul>{% endif %}
             {% if item.ai_review.missing %}<div>{% trans "Possibly missing:" %}</div><ul class="mb-0 ps-3">{% for m in item.ai_review.missing %}<li>{{ m }}</li>{% endfor %}</ul>{% endif %}
             {% if item.ai_review.truncated %}<div class="text-muted">{% trans "Only the first part of a long document was read." %}</div>{% endif %}
@@ -147,6 +160,18 @@
       <div class="card-body">
         <div class="text-muted small text-uppercase mb-2">{% trans "Status" %}</div>
         <div class="mb-3">{% include "diligence/_status.html" with status=case.status label=case.get_status_display %}</div>
+        {% if case.clock_label %}
+        <div class="text-muted small text-uppercase mb-1">{% trans "Decision clock" %}</div>
+        <div class="mb-1">{% if case.is_overdue %}<span class="dl-status-pill dl-status-pill--overdue">{{ case.clock_label }}</span>{% else %}<span class="dl-status-dot dl-status-dot--warning">{{ case.clock_label }}</span>{% endif %}</div>
+        <div class="small text-muted mb-3">{% blocktrans with d=case.decision_due_at|date:"D M j, g:i A" %}Decision due {{ d }}{% endblocktrans %}</div>
+        {% elif case.submission_complete_at and case.status == 'open' %}
+        <div class="small text-muted mb-3">{% blocktrans with d=case.submission_complete_at|date:"M j, g:i a" %}Submission complete since {{ d }}{% endblocktrans %}</div>
+        {% endif %}
+        <div class="text-muted small text-uppercase mb-1">{% trans "Owner" %}</div>
+        <div class="d-flex justify-content-between align-items-center mb-3">
+          <span>{{ case.owner.get_full_name|default:case.owner|default:"—" }}</span>
+          {% if case.owner != request.user and case.status == 'open' %}<form method="post" action="{% url 'diligence:case-assign' case.pk %}">{% csrf_token %}<button type="submit" class="btn btn-sm btn-outline-secondary">{% trans "Assign to me" %}</button></form>{% endif %}
+        </div>
         <div class="text-muted small text-uppercase mb-1">{% trans "Required items" %}</div>
         <div class="progress mb-1" style="height: 6px;"><div class="progress-bar" style="width: {{ progress.pct }}%;"></div></div>
         <div class="small text-muted mb-3">{% blocktrans with done=progress.done total=progress.required %}{{ done }} of {{ total }} accepted or waived{% endblocktrans %}{% if progress.awaiting_review %} &middot; {% blocktrans count n=progress.awaiting_review %}{{ n }} awaiting review{% plural %}{{ n }} awaiting review{% endblocktrans %}{% endif %}</div>
@@ -160,7 +185,14 @@
       <div class="card-body">
         <div class="text-muted small text-uppercase mb-2">{% trans "Outside party" %}</div>
         <div class="fw-semibold">{{ case.counterparty_name|default:"—" }}</div>
-        <div class="small text-muted mb-3">{{ case.counterparty_email|default:"" }}{% if case.due_date %} &middot; {% blocktrans with d=case.due_date|date:"M j, Y" %}due {{ d }}{% endblocktrans %}{% endif %}</div>
+        <div class="small text-muted mb-2">{{ case.counterparty_email|default:"" }}{% if case.due_date %} &middot; {% blocktrans with d=case.due_date|date:"M j, Y" %}due {{ d }}{% endblocktrans %}{% endif %}</div>
+        <div class="small mb-3">
+          {% blocktrans count n=track_record %}{{ n }} completed case with you{% plural %}{{ n }} completed cases with you{% endblocktrans %}
+          &middot; {% if case.fast_track %}{% blocktrans with h=case.template.fast_track_target_hours %}fast track, {{ h }}-hour target{% endblocktrans %}{% else %}{% trans "standard review" %}{% endif %}
+          {% if is_manager and case.status == 'open' %}
+          <form method="post" action="{% url 'diligence:case-fast-track' case.pk %}" class="d-inline">{% csrf_token %}<input type="hidden" name="enabled" value="{% if case.fast_track %}0{% else %}1{% endif %}"><button type="submit" class="btn btn-link btn-sm p-0 align-baseline">{% if case.fast_track %}{% trans "Remove fast track" %}{% else %}{% trans "Put on fast track" %}{% endif %}</button></form>
+          {% endif %}
+        </div>
         <div class="text-muted small text-uppercase mb-1">{% trans "Submission link" %}</div>
         {% if case.portal_is_open %}
         <input type="text" readonly class="form-control form-control-sm mb-2" value="{{ portal_url }}" onclick="this.select();" aria-label="{% trans 'Submission link' %}">

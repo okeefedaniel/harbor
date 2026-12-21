@@ -26,6 +26,10 @@
 </div>
 
 {% if template.description %}<p>{{ template.description }}</p>{% endif %}
+<p class="small text-muted">
+  {% if template.fast_track_min_completed %}{% blocktrans with n=template.fast_track_min_completed h=template.fast_track_target_hours %}Fast track: outside parties with {{ n }} or more completed cases get a decision target of {{ h }} hours from a complete submission.{% endblocktrans %}{% else %}{% trans "Fast track is off for this template." %}{% endif %}
+  {% if template.auto_ai_check %}{% trans "Submissions are pre-checked with AI as they arrive." %}{% endif %}
+</p>
 
 {% if not can_edit and can_manage %}
 <div class="alert alert-info">{% trans "This is a shared template. Duplicate it to make a version you can change." %}</div>

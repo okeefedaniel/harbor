@@ -19,6 +19,7 @@ from core.test_helpers import create_test_user
 from diligence import services
 from diligence.models import (
     CaseDocument,
+    DiligenceCase,
     DiligenceTemplate,
     RequirementDefinition,
     TemplateStage,
@@ -302,6 +303,7 @@ class AccessTests(DiligenceTestCase):
         self.login(self.manager)
         services.submit_requirement(self.item('W-9'), submitter_name='Pat', uploaded_file=pdf())
         for name, kwargs in [
+            ('diligence:home', {}),
             ('diligence:case-list', {}),
             ('diligence:case-create', {}),
             ('diligence:case-detail', {'pk': self.case.pk}),
@@ -404,3 +406,245 @@ class AIPrecheckTests(DiligenceTestCase):
                 services.run_ai_precheck(item)
         item.refresh_from_db()
         self.assertIsNone(item.ai_review)
+
+
+class FastTrackTests(DiligenceTestCase):
+    """The north star: a known party who sends everything, verified, is decided fast."""
+
+    def complete_a_case(self, title):
+        case = services.start_case(
+            self.template, self.manager, title, agency_ref=str(self.agency.pk),
+            counterparty_name='Acme Corp', counterparty_email='CFO@acme.example',
+        )
+        for label in ('W-9', 'Conflict attestation'):
+            item = case.requirements.get(label=label)
+            services.submit_requirement(item, submitter_name='Pat', uploaded_file=pdf())
+            services.review_requirement(case.requirements.get(label=label), self.staff, 'accepted')
+        services.review_requirement(case.requirements.get(label='Debarment check'), self.staff, 'accepted')
+        services.sign_off_stage(case.stages.get(name='Approve'), self.manager)
+        services.transition_case(case, self.manager, 'complete')
+        return case
+
+    def known_party_case(self):
+        self.complete_a_case('Project one')
+        self.complete_a_case('Project two')
+        return services.start_case(
+            self.template, self.manager, 'Project three', agency_ref=str(self.agency.pk),
+            counterparty_name='Acme Corp', counterparty_email='cfo@acme.example',
+        )
+
+    def test_first_time_party_is_not_fast_tracked(self):
+        self.assertFalse(self.case.fast_track)
+        self.assertEqual(self.case.owner, self.manager)
+
+    def test_party_with_track_record_is_fast_tracked(self):
+        case = self.known_party_case()
+        self.assertTrue(case.fast_track)
+        self.assertEqual(services.completed_case_count(str(self.agency.pk), 'cfo@acme.example'), 2)
+
+    def test_track_record_does_not_cross_agencies_and_can_be_turned_off(self):
+        self.complete_a_case('Project one')
+        self.complete_a_case('Project two')
+        elsewhere = services.start_case(
+            self.template, self.outsider, 'Elsewhere', agency_ref=str(self.other_agency.pk),
+            counterparty_email='cfo@acme.example',
+        )
+        self.assertFalse(elsewhere.fast_track)
+        self.template.fast_track_min_completed = 0
+        self.template.save()
+        off = services.start_case(
+            self.template, self.manager, 'Off', agency_ref=str(self.agency.pk),
+            counterparty_email='cfo@acme.example',
+        )
+        self.assertFalse(off.fast_track)
+
+    def test_clock_starts_when_everything_required_is_in(self):
+        case = self.known_party_case()
+        services.submit_requirement(case.requirements.get(label='W-9'), submitter_name='Pat', uploaded_file=pdf())
+        case.refresh_from_db()
+        self.assertIsNone(case.decision_due_at)
+        services.submit_requirement(case.requirements.get(label='Conflict attestation'), submitter_name='Pat')
+        case.refresh_from_db()
+        self.assertIsNotNone(case.submission_complete_at)
+        self.assertEqual(case.decision_due_at - case.submission_complete_at, timedelta(hours=24))
+        self.assertIn('left', case.clock_label)
+
+    def test_standard_case_records_completeness_but_has_no_deadline(self):
+        services.submit_requirement(self.item('W-9'), submitter_name='Pat', uploaded_file=pdf())
+        services.submit_requirement(self.item('Conflict attestation'), submitter_name='Pat')
+        self.case.refresh_from_db()
+        self.assertIsNotNone(self.case.submission_complete_at)
+        self.assertIsNone(self.case.decision_due_at)
+
+    def test_rejection_stops_the_clock_and_resubmission_restarts_it(self):
+        case = self.known_party_case()
+        services.submit_requirement(case.requirements.get(label='W-9'), submitter_name='Pat', uploaded_file=pdf())
+        services.submit_requirement(case.requirements.get(label='Conflict attestation'), submitter_name='Pat')
+        services.review_requirement(case.requirements.get(label='W-9'), self.staff, 'rejected', 'Unsigned')
+        case.refresh_from_db()
+        self.assertIsNone(case.decision_due_at)
+        services.submit_requirement(case.requirements.get(label='W-9'), submitter_name='Pat', uploaded_file=pdf())
+        case.refresh_from_db()
+        self.assertIsNotNone(case.decision_due_at)
+
+    def test_one_click_accepts_only_pre_verified_items(self):
+        case = self.known_party_case()
+        w9 = case.requirements.get(label='W-9')
+        services.submit_requirement(w9, submitter_name='Pat', uploaded_file=pdf())
+        services.submit_requirement(case.requirements.get(label='Conflict attestation'), submitter_name='Pat')
+        # Unchecked document: only the attestation is pre-verified.
+        self.assertEqual(services.accept_pre_verified(case, self.staff), 1)
+        self.assertEqual(case.requirements.get(label='W-9').status, 'submitted')
+        w9.refresh_from_db()
+        w9.ai_review = {'assessment': 'appears_deficient', 'missing': ['signature']}
+        w9.save()
+        self.assertEqual(services.accept_pre_verified(case, self.staff), 0)
+        w9.ai_review = {'assessment': 'appears_to_meet'}
+        w9.save()
+        self.assertEqual(services.accept_pre_verified(case, self.staff), 1)
+        accepted = case.requirements.get(label='W-9')
+        self.assertEqual(accepted.status, 'accepted')
+        self.assertEqual(accepted.reviewed_by, self.staff)
+
+    def test_known_party_end_to_end_inside_the_window(self):
+        case = self.known_party_case()
+        reply = '{"assessment": "appears_to_meet", "findings": [], "missing": []}'
+        with mock.patch('diligence.services.ai_available', return_value=True), \
+                mock.patch('diligence.services._document_text', return_value='Form W-9 signed'), \
+                mock.patch('keel.core.ai.get_client', return_value=object()), \
+                mock.patch('keel.core.ai.call_claude', return_value=reply):
+            self.client.post(case.get_portal_path(), {
+                'requirement': str(case.requirements.get(label='W-9').pk),
+                'submitter_name': 'Pat Smith', 'file': pdf(),
+            })
+            self.client.post(case.get_portal_path(), {
+                'requirement': str(case.requirements.get(label='Conflict attestation').pk),
+                'submitter_name': 'Pat Smith',
+            })
+        self.assertTrue(case.requirements.get(label='W-9').is_pre_verified)
+        page = self.client.get(case.get_portal_path())
+        self.assertContains(page, 'We have everything we need.')
+        self.assertContains(page, 'passed our automated checks')
+        self.assertContains(page, 'Expect a decision by')
+        self.assertEqual(services.accept_pre_verified(case, self.staff), 2)
+        services.review_requirement(case.requirements.get(label='Debarment check'), self.staff, 'accepted')
+        services.sign_off_stage(case.stages.get(name='Approve'), self.manager)
+        services.transition_case(case, self.manager, 'complete')
+        case.refresh_from_db()
+        self.assertTrue(case.decided_within_target)
+        scorecard = services.fast_track_scorecard(DiligenceCase.objects.all())
+        self.assertEqual((scorecard['decided'], scorecard['on_time'], scorecard['pct']), (1, 1, 100))
+        self.assertContains(self.client.get(case.get_portal_path()), 'Review complete.')
+
+    def test_outside_party_can_replace_a_submission_before_review(self):
+        services.submit_requirement(self.item('W-9'), submitter_name='Pat', uploaded_file=pdf())
+        item = self.item('W-9')
+        item.ai_review = {'assessment': 'appears_deficient', 'missing': ['signature']}
+        item.save()
+        self.assertContains(self.client.get(self.case.get_portal_path()), 'Worth a second look')
+        self.client.post(self.case.get_portal_path(), {
+            'requirement': str(item.pk), 'submitter_name': 'Pat', 'file': pdf('w9-signed.pdf'),
+        })
+        item.refresh_from_db()
+        self.assertEqual(item.status, 'submitted')
+        self.assertEqual(item.documents.count(), 2)
+        self.assertIsNone(item.ai_review)
+        services.review_requirement(item, self.staff, 'accepted')
+        with self.assertRaises(ValidationError):
+            services.submit_requirement(self.item('W-9'), submitter_name='Pat', uploaded_file=pdf())
+
+    def test_manager_can_set_fast_track_by_hand(self):
+        services.submit_requirement(self.item('W-9'), submitter_name='Pat', uploaded_file=pdf())
+        services.submit_requirement(self.item('Conflict attestation'), submitter_name='Pat')
+        self.case.refresh_from_db()
+        services.set_fast_track(self.case, self.manager, True)
+        self.assertIsNotNone(self.case.decision_due_at)
+        self.login(self.staff)
+        response = self.client.post(
+            reverse('diligence:case-fast-track', kwargs={'pk': self.case.pk}), {'enabled': '0'},
+        )
+        self.assertEqual(response.status_code, 403)
+
+
+class NotificationTests(DiligenceTestCase):
+    def notifications_for(self, user):
+        from core.models import Notification
+        return list(Notification.objects.filter(recipient=user).values_list('title', flat=True))
+
+    def test_staff_and_outside_party_hear_when_submission_is_complete(self):
+        from django.core import mail
+        services.submit_requirement(self.item('W-9'), submitter_name='Pat', uploaded_file=pdf())
+        self.assertIn('Item submitted: W-9', self.notifications_for(self.manager))
+        services.submit_requirement(self.item('Conflict attestation'), submitter_name='Pat')
+        self.assertIn('Ready for review: Acme Corp award', self.notifications_for(self.manager))
+        to_party = [m for m in mail.outbox if m.to == ['cfo@acme.example']]
+        self.assertEqual(len(to_party), 1)
+        self.assertIn('We have everything we need', to_party[0].subject)
+
+    def test_rejection_emails_the_outside_party_with_the_reason(self):
+        from django.core import mail
+        services.submit_requirement(self.item('W-9'), submitter_name='Pat', uploaded_file=pdf())
+        services.review_requirement(
+            self.item('W-9'), self.staff, 'rejected', 'Not signed', base_url='https://harbor.example',
+        )
+        message = [m for m in mail.outbox if 'correction' in m.subject][0]
+        self.assertIn('Not signed', message.body)
+        self.assertIn('https://harbor.example/diligence/submit/', message.body)
+
+    def test_managers_are_asked_to_sign_off_once(self):
+        self.satisfy_everything()
+        titles = self.notifications_for(self.manager)
+        self.assertEqual(titles.count('Sign-off needed: Acme Corp award'), 1)
+
+    def test_clock_alerts_fire_once_each(self):
+        self.case.fast_track = True
+        self.case.save()
+        services.submit_requirement(self.item('W-9'), submitter_name='Pat', uploaded_file=pdf())
+        services.submit_requirement(self.item('Conflict attestation'), submitter_name='Pat')
+        self.case.refresh_from_db()
+        due = self.case.decision_due_at
+        self.assertEqual(services.run_sla_alerts(now=due - timedelta(hours=20)), {'due_soon': 0, 'overdue': 0})
+        self.assertEqual(services.run_sla_alerts(now=due - timedelta(hours=3))['due_soon'], 1)
+        self.assertEqual(services.run_sla_alerts(now=due - timedelta(hours=2))['due_soon'], 0)
+        self.assertEqual(services.run_sla_alerts(now=due + timedelta(minutes=5))['overdue'], 1)
+        self.assertEqual(services.run_sla_alerts(now=due + timedelta(hours=5)), {'due_soon': 0, 'overdue': 0})
+        titles = self.notifications_for(self.manager)
+        self.assertIn('Decision due soon: Acme Corp award', titles)
+        self.assertIn('Decision overdue: Acme Corp award', titles)
+
+    def test_tick_command_runs_clean(self):
+        call_command('diligence_tick', verbosity=0)
+
+
+class DashboardTests(DiligenceTestCase):
+    def test_dashboard_sorts_work_into_the_right_lists(self):
+        waiting_case = services.start_case(
+            self.template, self.manager, 'Still collecting', agency_ref=str(self.agency.pk),
+        )
+        services.submit_requirement(self.item('W-9'), submitter_name='Pat', uploaded_file=pdf())
+        self.login(self.manager)
+        response = self.client.get(reverse('diligence:home'))
+        self.assertEqual(response.status_code, 200)
+        ready = [row['case'].pk for row in response.context['ready']]
+        waiting = [row['case'].pk for row in response.context['waiting']]
+        self.assertIn(self.case.pk, ready)
+        self.assertIn(waiting_case.pk, waiting)
+        self.assertContains(response, 'Review 1 item(s)')
+
+    def test_mine_shows_only_owned_cases_and_assign_moves_one(self):
+        self.login(self.staff)
+        response = self.client.get(reverse('diligence:home'))
+        self.assertEqual(response.context['view'], 'mine')
+        self.assertEqual(len(response.context['ready']) + len(response.context['waiting']), 0)
+        self.client.post(reverse('diligence:case-assign', kwargs={'pk': self.case.pk}))
+        self.case.refresh_from_db()
+        self.assertEqual(self.case.owner, self.staff)
+        response = self.client.get(reverse('diligence:home'))
+        self.assertEqual(len(response.context['ready']) + len(response.context['waiting']), 1)
+
+    def test_dashboard_is_agency_scoped_and_staff_only(self):
+        self.login(self.outsider)
+        response = self.client.get(reverse('diligence:home') + '?view=all')
+        self.assertNotContains(response, 'Acme Corp award')
+        self.login(self.applicant)
+        self.assertEqual(self.client.get(reverse('diligence:home')).status_code, 403)

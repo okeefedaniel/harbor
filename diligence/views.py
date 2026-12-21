@@ -5,7 +5,10 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.mail import send_mail
 from django.http import FileResponse, Http404
 from django.shortcuts import get_object_or_404, redirect, render
+from datetime import timedelta
+
 from django.urls import reverse
+from django.utils import timezone
 from django.utils.translation import gettext as _
 from django.views import View
 from django.views.generic import DetailView, ListView
@@ -54,6 +57,104 @@ class ManagerRequiredMixin(LoginRequiredMixin, UserPassesTestMixin):
 
     def test_func(self):
         return is_diligence_manager(self.request.user)
+
+
+def _base_url(request):
+    return request.build_absolute_uri('/').rstrip('/')
+
+
+# ---------------------------------------------------------------------------
+# Dashboard
+# ---------------------------------------------------------------------------
+def _next_action(case, items, is_manager):
+    """What the case needs from staff right now, in one line."""
+    to_review = [r for r in items if r.status == CaseRequirement.Status.SUBMITTED]
+    if to_review:
+        verified = sum(1 for r in to_review if r.is_pre_verified)
+        if verified == len(to_review):
+            return _('Confirm %(n)d pre-verified item(s)') % {'n': verified}
+        return _('Review %(n)d item(s), %(v)d pre-verified') % {'n': len(to_review), 'v': verified}
+    checks = [
+        r for r in items
+        if r.is_required and not r.is_satisfied and r.responsible == Responsible.INTERNAL
+    ]
+    if checks:
+        return _('%(n)d staff check(s) to do') % {'n': len(checks)}
+    unsigned = [
+        s for s in case.stages.all()
+        if s.requires_signoff and not s.signed_off_at and s.items_satisfied
+    ]
+    if unsigned:
+        if is_manager:
+            return _('Sign off: %(stage)s') % {'stage': unsigned[0].name}
+        return _('Waiting for manager sign-off')
+    if not case.completion_blockers():
+        return _('Complete the case') if is_manager else _('Ready for a manager to complete')
+    return ''
+
+
+class DashboardView(StaffRequiredMixin, View):
+    """Each person's working view: what needs them now, soonest deadline first."""
+
+    def get(self, request):
+        user = request.user
+        is_manager = is_diligence_manager(user)
+        scoped = scope_cases(DiligenceCase.objects.all(), user)
+        view = request.GET.get('view') or ('all' if is_manager else 'mine')
+        open_cases = scoped.filter(status=DiligenceCase.Status.OPEN)
+        if view == 'mine':
+            open_cases = open_cases.filter(owner=user)
+        open_cases = open_cases.select_related('template', 'owner').prefetch_related(
+            'requirements', 'stages__requirements',
+        )
+
+        ready, waiting = [], []
+        to_review_total = signoffs = 0
+        for case in open_cases:
+            items = list(case.requirements.all())
+            outstanding = [
+                r for r in items
+                if r.is_required and r.responsible == Responsible.EXTERNAL and not r.is_in
+            ]
+            row = {
+                'case': case,
+                'outstanding': len(outstanding),
+                'rejected': sum(1 for r in outstanding if r.status == CaseRequirement.Status.REJECTED),
+                'action': _next_action(case, items, is_manager),
+            }
+            to_review_total += sum(1 for r in items if r.status == CaseRequirement.Status.SUBMITTED)
+            signoffs += sum(
+                1 for s in case.stages.all()
+                if s.requires_signoff and not s.signed_off_at and s.items_satisfied
+            )
+            has_review = any(r.status == CaseRequirement.Status.SUBMITTED for r in items)
+            # Until the outside party has finished, the case is theirs to move,
+            # unless something they already sent is waiting for review.
+            if row['action'] and (has_review or not outstanding):
+                ready.append(row)
+            else:
+                waiting.append(row)
+
+        far = timezone.now() + timedelta(days=3650)
+        ready.sort(key=lambda r: (
+            r['case'].decision_due_at or far,
+            r['case'].submission_complete_at or r['case'].created_at,
+        ))
+        waiting.sort(key=lambda r: r['case'].created_at)
+        on_clock = sum(1 for r in ready if r['case'].decision_due_at)
+
+        stats = [
+            {'value': on_clock, 'label': _('Fast track on the clock'), 'icon': 'bi-lightning-charge', 'color': 'gold'},
+            {'value': to_review_total, 'label': _('Items to review'), 'icon': 'bi-inbox', 'color': 'blue'},
+            {'value': signoffs, 'label': _('Awaiting sign-off'), 'icon': 'bi-pen', 'color': 'purple'},
+            {'value': len(waiting), 'label': _('Waiting on outside party'),
+             'icon': 'bi-hourglass-split', 'color': 'teal'},
+        ]
+        return render(request, 'diligence/dashboard.html', {
+            'ready': ready, 'waiting': waiting, 'stats': stats, 'view': view,
+            'is_manager': is_manager,
+            'scorecard': services.fast_track_scorecard(scoped),
+        })
 
 
 # ---------------------------------------------------------------------------
@@ -345,6 +446,8 @@ class CaseDetailView(StaffRequiredMixin, DetailView):
             'portal_url': self.request.build_absolute_uri(case.get_portal_path()),
             'ai_available': services.ai_available(),
             'history': case.status_history.select_related('changed_by')[:10],
+            'pre_verified_count': sum(1 for r in case.requirements.all() if r.is_pre_verified),
+            'track_record': services.completed_case_count(case.agency_ref, case.counterparty_email),
         })
         return ctx
 
@@ -405,6 +508,38 @@ class CaseSendLinkView(StaffRequiredMixin, View):
         return redirect(case)
 
 
+class CaseAcceptVerifiedView(StaffRequiredMixin, View):
+    """One click to accept every item that needs only a person's confirmation."""
+
+    def post(self, request, pk):
+        case = _get_case(request, pk)
+        try:
+            count = services.accept_pre_verified(case, request.user)
+        except (ValidationError, PermissionDenied) as exc:
+            messages.error(request, _error_text(exc) or _('You cannot make that change.'))
+            return redirect(case)
+        if count:
+            messages.success(request, _('Accepted %(n)d pre-verified item(s).') % {'n': count})
+        else:
+            messages.info(request, _('Nothing was waiting for confirmation.'))
+        return redirect(case)
+
+
+class CaseAssignView(StaffRequiredMixin, View):
+    def post(self, request, pk):
+        services.assign_case(_get_case(request, pk), request.user)
+        messages.success(request, _('This case is now yours.'))
+        return redirect('diligence:case-detail', pk=pk)
+
+
+class CaseFastTrackView(ManagerRequiredMixin, View):
+    def post(self, request, pk):
+        case = _get_case(request, pk)
+        services.set_fast_track(case, request.user, request.POST.get('enabled') == '1')
+        messages.success(request, _('Fast track updated.'))
+        return redirect(case)
+
+
 class CaseRequirementAddView(ManagerRequiredMixin, View):
     """Customize one case: add an item its template does not have."""
 
@@ -429,6 +564,7 @@ class CaseRequirementAddView(ManagerRequiredMixin, View):
         # A new required item invalidates a sign-off already given for its stage.
         if obj.is_required and obj.stage.signed_off_at:
             CaseStage.objects.filter(pk=obj.stage_id).update(signed_off_at=None, signed_off_by=None)
+        services.refresh_clock(case)
         services.log_audit(request.user, 'create', 'CaseRequirement', obj.pk,
                            f'Added "{obj.label}" to case "{case.title}"')
         messages.success(request, _('Item added to this case.'))
@@ -441,7 +577,7 @@ class RequirementReviewView(StaffRequiredMixin, View):
         try:
             services.review_requirement(
                 requirement, request.user, request.POST.get('target', ''),
-                notes=request.POST.get('notes', ''),
+                notes=request.POST.get('notes', ''), base_url=_base_url(request),
             )
             messages.success(request, _('Item updated.'))
         except (ValidationError, PermissionDenied) as exc:
@@ -459,6 +595,7 @@ class RequirementSubmitView(StaffRequiredMixin, View):
                 requirement, user=request.user,
                 uploaded_file=request.FILES.get('file'),
                 response_text=request.POST.get('response_text', ''),
+                base_url=_base_url(request),
             )
             messages.success(request, _('Submitted.'))
         except ValidationError as exc:
@@ -541,9 +678,27 @@ class PortalView(View):
             if r.is_required
             and r.status in (CaseRequirement.Status.REQUESTED, CaseRequirement.Status.REJECTED)
         ]
+        if case.status == DiligenceCase.Status.COMPLETE:
+            step = 4
+        elif outstanding:
+            step = 1
+        elif any(r.status == CaseRequirement.Status.SUBMITTED for r in items):
+            step = 2
+        else:
+            step = 3
         return {
             'case': case, 'items': items, 'outstanding_count': len(outstanding),
-            'portal_open': case.portal_is_open,
+            'portal_open': case.portal_is_open, 'step': step,
+            'steps': [
+                (1, _('Send')), (2, _('Checked')), (3, _('In review')), (4, _('Decision')),
+            ],
+            'all_pre_verified': bool(items) and not outstanding and all(
+                r.is_satisfied or r.is_pre_verified for r in items if r.is_required
+            ),
+            'track_record': (
+                services.completed_case_count(case.agency_ref, case.counterparty_email)
+                if case.fast_track else 0
+            ),
         }
 
     def get(self, request, token):
@@ -568,6 +723,7 @@ class PortalView(View):
                 submitter_name=request.POST.get('submitter_name', '')[:255],
                 uploaded_file=request.FILES.get('file'),
                 response_text=request.POST.get('response_text', ''),
+                base_url=_base_url(request),
             )
             messages.success(request, _('Received: %(label)s') % {'label': requirement.label})
         except ValidationError as exc:

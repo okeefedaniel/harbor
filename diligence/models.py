@@ -70,6 +70,21 @@ class DiligenceTemplate(KeelBaseModel):
         default=True,
         help_text=_('Inactive templates cannot be used to start new cases.'),
     )
+    auto_ai_check = models.BooleanField(
+        _('check submissions with AI as they arrive'), default=True,
+        help_text=_('Documents and written answers get an advisory AI pre-check on arrival. People still decide.'),
+    )
+    fast_track_min_completed = models.PositiveSmallIntegerField(
+        _('completed cases needed for fast track'), default=2,
+        help_text=_(
+            'An outside party with at least this many completed cases is put on '
+            'the fast track. Set to 0 to turn fast track off.'
+        ),
+    )
+    fast_track_target_hours = models.PositiveSmallIntegerField(
+        _('fast-track decision target (hours)'), default=24,
+        help_text=_('Hours from a complete submission to a decision, for fast-track cases.'),
+    )
 
     class Meta:
         ordering = ['name']
@@ -188,6 +203,21 @@ class DiligenceCase(WorkflowModelMixin, KeelBaseModel):
     counterparty_name = models.CharField(max_length=255, blank=True)
     counterparty_email = models.EmailField(blank=True)
 
+    owner = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='diligence_cases_owned',
+        help_text=_('Staff member working this case.'),
+    )
+    fast_track = models.BooleanField(
+        default=False,
+        help_text=_('Known party with a track record: decision targeted within the template\'s fast-track window.'),
+    )
+    # The decision clock. It starts when every required outside item is in and
+    # stops again if something is sent back for correction.
+    submission_complete_at = models.DateTimeField(null=True, blank=True)
+    decision_due_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    sla_alert_level = models.PositiveSmallIntegerField(default=0)
+
     due_date = models.DateField(null=True, blank=True)
     access_token = models.CharField(max_length=64, unique=True, default=_new_token)
     token_expires_at = models.DateTimeField(null=True, blank=True)
@@ -246,6 +276,35 @@ class DiligenceCase(WorkflowModelMixin, KeelBaseModel):
                 if r.status == CaseRequirement.Status.SUBMITTED
             ),
         }
+
+    # -- decision clock ----------------------------------------------------
+    @property
+    def seconds_left(self):
+        if not self.decision_due_at or self.status != self.Status.OPEN:
+            return None
+        return int((self.decision_due_at - timezone.now()).total_seconds())
+
+    @property
+    def is_overdue(self):
+        left = self.seconds_left
+        return left is not None and left < 0
+
+    @property
+    def clock_label(self):
+        """'5h 20m left' or 'Overdue by 2h 05m'. Empty when no clock is running."""
+        left = self.seconds_left
+        if left is None:
+            return ''
+        hours, minutes = divmod(abs(left) // 60, 60)
+        span = f'{hours}h {minutes:02d}m'
+        return _('Overdue by %(span)s') % {'span': span} if left < 0 else _('%(span)s left') % {'span': span}
+
+    @property
+    def decided_within_target(self):
+        """For a completed fast-track case: was the decision inside the window?"""
+        if not (self.completed_at and self.decision_due_at):
+            return None
+        return self.completed_at <= self.decision_due_at
 
     def completion_blockers(self):
         """Human-readable reasons the case cannot be completed. Empty when ready."""
@@ -372,6 +431,25 @@ class CaseRequirement(WorkflowModelMixin, KeelBaseModel):
     @property
     def is_satisfied(self):
         return self.status in (self.Status.ACCEPTED, self.Status.WAIVED)
+
+    @property
+    def is_in(self):
+        """The outside party has done their part, whether or not it is reviewed."""
+        return self.status in (
+            self.Status.SUBMITTED, self.Status.ACCEPTED, self.Status.WAIVED,
+        )
+
+    @property
+    def ai_assessment(self):
+        return (self.ai_review or {}).get('assessment', '')
+
+    @property
+    def is_pre_verified(self):
+        """Submitted and needing only a person's confirmation: an attestation,
+        or a document or answer the AI pre-check found to meet the requirement."""
+        if self.status != self.Status.SUBMITTED:
+            return False
+        return self.kind == RequirementKind.ATTESTATION or self.ai_assessment == 'appears_to_meet'
 
     @property
     def is_external(self):

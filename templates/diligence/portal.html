@@ -13,12 +13,35 @@
     {% if case.due_date %}<br>{% trans "Due:" %} {{ case.due_date|date:"F j, Y" }}{% endif %}
   </p>
 
-  {% if not portal_open %}
+  <div class="d-flex mb-4" role="list" aria-label="{% trans 'Progress' %}">
+    {% for number, label in steps %}
+    <div class="flex-fill text-center" role="listitem">
+      <div class="mx-1 mb-1 rounded-pill {% if number <= step %}bg-primary{% else %}bg-secondary bg-opacity-25{% endif %}" style="height: 6px;"></div>
+      <div class="small {% if number == step %}fw-semibold{% else %}text-muted{% endif %}">{{ label }}</div>
+    </div>
+    {% endfor %}
+  </div>
+
+  {% if case.status == 'complete' %}
+  <div class="alert alert-success">
+    <strong>{% trans "Review complete." %}</strong> {% trans "Nothing further is needed from you. Thank you for sending everything complete." %}
+  </div>
+  {% elif not portal_open %}
   <div class="alert alert-warning">{% trans "This link is closed. If you still need to send something, contact the person who sent it to you." %}</div>
   {% elif outstanding_count %}
-  <div class="alert alert-info">{% blocktrans count n=outstanding_count %}{{ n }} item still needs your attention.{% plural %}{{ n }} items still need your attention.{% endblocktrans %}</div>
+    {% if case.fast_track %}
+    <div class="alert alert-success">
+      <strong>{% trans "Welcome back." %}</strong>
+      {% blocktrans count n=track_record with hours=case.template.fast_track_target_hours %}You have completed {{ n }} project with us, so this request is on the fast track: once everything below is in and checks out, expect a decision within {{ hours }} hours.{% plural %}You have completed {{ n }} projects with us, so this request is on the fast track: once everything below is in and checks out, expect a decision within {{ hours }} hours.{% endblocktrans %}
+    </div>
+    {% endif %}
+    <div class="alert alert-info">{% blocktrans count n=outstanding_count %}{{ n }} item still needs your attention.{% plural %}{{ n }} items still need your attention.{% endblocktrans %}</div>
   {% else %}
-  <div class="alert alert-success">{% trans "Everything requested has been received. You will be contacted if anything needs to be corrected." %}</div>
+  <div class="alert alert-success">
+    <strong>{% trans "We have everything we need." %}</strong>
+    {% if all_pre_verified %}{% trans "Everything you sent passed our automated checks." %}{% endif %}
+    {% if case.decision_due_at %}{% blocktrans with d=case.decision_due_at|date:"l, F j" t=case.decision_due_at|date:"g:i A" %}Expect a decision by {{ d }} at {{ t }}.{% endblocktrans %}{% else %}{% trans "It is with our team for review, and we will write as soon as there is a decision." %}{% endif %}
+  </div>
   {% endif %}
 
   {% for item in items %}
@@ -37,29 +60,57 @@
       {% endif %}
 
       {% if item.documents.all %}
-      <div class="small text-muted mt-2">{% trans "Received:" %} {% for doc in item.documents.all %}{{ doc.filename }}{% if not forloop.last %}, {% endif %}{% endfor %}</div>
+      <div class="small text-muted mt-2">{% trans "Received:" %} {{ item.documents.all.0.filename }}</div>
       {% endif %}
 
-      {% if portal_open %}{% if item.status == 'requested' or item.status == 'rejected' %}
-      <form method="post" enctype="multipart/form-data" class="mt-3">
-        {% csrf_token %}
-        <input type="hidden" name="requirement" value="{{ item.pk }}">
-        {% if item.kind == 'document' %}
-          <label class="form-label small" for="file-{{ item.pk }}">{% trans "File" %}{% if item.accepted_file_types %} ({{ item.accepted_file_types }}){% endif %}</label>
-          <input type="file" name="file" id="file-{{ item.pk }}" class="form-control mb-2" required>
-        {% elif item.kind == 'information' %}
-          <label class="form-label small" for="text-{{ item.pk }}">{% trans "Your answer" %}</label>
-          <textarea name="response_text" id="text-{{ item.pk }}" rows="3" class="form-control mb-2" required></textarea>
+      {% if item.status == 'submitted' %}
+        {% if item.ai_assessment == 'appears_to_meet' %}
+        <div class="small text-success mt-2"><i class="bi bi-check2-circle"></i> {% trans "Checked: this looks right. A reviewer will confirm it." %}</div>
+        {% elif item.ai_assessment == 'appears_deficient' %}
+        <div class="alert alert-warning mt-3 mb-0">
+          <strong>{% trans "Worth a second look before a reviewer sees it." %}</strong>
+          {% if item.ai_review.missing %}{% trans "Our automated check could not find:" %}<ul class="mb-1 ps-3">{% for m in item.ai_review.missing %}<li>{{ m }}</li>{% endfor %}</ul>{% endif %}
+          {% trans "If that is right, replace it below and save yourself a round trip. If not, leave it: a person makes the decision." %}
+        </div>
         {% endif %}
-        <label class="form-label small" for="name-{{ item.pk }}">{% if item.kind == 'attestation' %}{% trans "Type your full name to attest that the statement above is true" %}{% else %}{% trans "Your name" %}{% endif %}</label>
-        <input type="text" name="submitter_name" id="name-{{ item.pk }}" class="form-control mb-2" maxlength="255" {% if item.kind == 'attestation' %}required{% endif %}>
-        <button type="submit" class="btn btn-sm btn-primary">{% if item.kind == 'attestation' %}{% trans "Attest" %}{% else %}{% trans "Send" %}{% endif %}</button>
-      </form>
-      {% endif %}{% endif %}
+      {% endif %}
+
+      {% if portal_open and item.status != 'accepted' and item.status != 'waived' %}
+        {% if item.status == 'submitted' and item.kind == 'attestation' %}
+        {% else %}
+        {% if item.status == 'submitted' %}<details class="mt-2"><summary class="small text-muted">{% trans "Replace what you sent" %}</summary>{% endif %}
+        <form method="post" enctype="multipart/form-data" class="mt-3 js-portal-form">
+          {% csrf_token %}
+          <input type="hidden" name="requirement" value="{{ item.pk }}">
+          {% if item.kind == 'document' %}
+            <label class="form-label small" for="file-{{ item.pk }}">{% trans "File" %}{% if item.accepted_file_types %} ({{ item.accepted_file_types }}){% endif %}</label>
+            <input type="file" name="file" id="file-{{ item.pk }}" class="form-control mb-2" required>
+          {% elif item.kind == 'information' %}
+            <label class="form-label small" for="text-{{ item.pk }}">{% trans "Your answer" %}</label>
+            <textarea name="response_text" id="text-{{ item.pk }}" rows="3" class="form-control mb-2" required></textarea>
+          {% endif %}
+          <label class="form-label small" for="name-{{ item.pk }}">{% if item.kind == 'attestation' %}{% trans "Type your full name to attest that the statement above is true" %}{% else %}{% trans "Your name" %}{% endif %}</label>
+          <input type="text" name="submitter_name" id="name-{{ item.pk }}" class="form-control mb-2" maxlength="255" {% if item.kind == 'attestation' %}required{% endif %}>
+          <button type="submit" class="btn btn-sm btn-primary" data-busy="{% trans 'Sending and checking…' %}">{% if item.kind == 'attestation' %}{% trans "Attest" %}{% else %}{% trans "Send" %}{% endif %}</button>
+        </form>
+        {% if item.status == 'submitted' %}</details>{% endif %}
+        {% endif %}
+      {% endif %}
     </div>
   </div>
   {% empty %}
   <p class="text-muted">{% trans "Nothing is requested from you on this case." %}</p>
   {% endfor %}
 </div>
+{% endblock %}
+
+{% block extra_js %}
+<script nonce="{{ csp_nonce }}">
+  document.querySelectorAll('.js-portal-form').forEach(function (form) {
+    form.addEventListener('submit', function () {
+      var button = form.querySelector('button[type="submit"]');
+      if (button) { button.textContent = button.dataset.busy; button.disabled = true; }
+    });
+  });
+</script>
 {% endblock %}
