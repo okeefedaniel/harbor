@@ -16,7 +16,7 @@ from django.utils import timezone
 
 from core.models import Agency
 from core.test_helpers import create_test_user
-from diligence import services
+from diligence import services, timeline
 from diligence.models import (
     CaseDocument,
     DiligenceCase,
@@ -523,9 +523,9 @@ class FastTrackTests(DiligenceTestCase):
             })
         self.assertTrue(case.requirements.get(label='W-9').is_pre_verified)
         page = self.client.get(case.get_portal_path())
-        self.assertContains(page, 'We have everything we need.')
+        self.assertContains(page, 'In review')
         self.assertContains(page, 'passed our automated checks')
-        self.assertContains(page, 'Expect a decision by')
+        self.assertContains(page, 'Decision expected by')
         self.assertEqual(services.accept_pre_verified(case, self.staff), 2)
         services.review_requirement(case.requirements.get(label='Debarment check'), self.staff, 'accepted')
         services.sign_off_stage(case.stages.get(name='Approve'), self.manager)
@@ -534,7 +534,7 @@ class FastTrackTests(DiligenceTestCase):
         self.assertTrue(case.decided_within_target)
         scorecard = services.fast_track_scorecard(DiligenceCase.objects.all())
         self.assertEqual((scorecard['decided'], scorecard['on_time'], scorecard['pct']), (1, 1, 100))
-        self.assertContains(self.client.get(case.get_portal_path()), 'Review complete.')
+        self.assertContains(self.client.get(case.get_portal_path()), 'Review complete')
 
     def test_outside_party_can_replace_a_submission_before_review(self):
         services.submit_requirement(self.item('W-9'), submitter_name='Pat', uploaded_file=pdf())
@@ -648,3 +648,99 @@ class DashboardTests(DiligenceTestCase):
         self.assertNotContains(response, 'Acme Corp award')
         self.login(self.applicant)
         self.assertEqual(self.client.get(reverse('diligence:home')).status_code, 403)
+
+
+class TimelineTests(DiligenceTestCase):
+    """The outside party's tracking view."""
+
+    def states(self):
+        self.case.refresh_from_db()
+        return [(m['label'], m['state']) for m in timeline.milestones(self.case)]
+
+    def send_everything(self):
+        services.submit_requirement(self.item('W-9'), submitter_name='Pat', uploaded_file=pdf())
+        services.submit_requirement(self.item('Conflict attestation'), submitter_name='Pat')
+        self.case.refresh_from_db()
+
+    def test_milestones_advance_one_at_a_time(self):
+        self.assertEqual(self.states(), [
+            ('Request opened', 'done'), ('Everything received from you', 'current'),
+            ('Collect', 'upcoming'), ('Approve', 'upcoming'), ('Decision', 'upcoming'),
+        ])
+        self.send_everything()
+        self.assertEqual(self.states()[1:3], [
+            ('Everything received from you', 'done'), ('Collect', 'current'),
+        ])
+        services.accept_pre_verified(self.case, self.staff)
+        services.review_requirement(self.item('W-9'), self.staff, 'accepted')
+        self.assertEqual(self.states()[2:4], [('Collect', 'done'), ('Approve', 'current')])
+        services.review_requirement(self.item('Debarment check'), self.staff, 'accepted')
+        services.sign_off_stage(self.case.stages.get(name='Approve'), self.manager)
+        self.assertEqual(self.states()[3:], [('Approve', 'done'), ('Decision', 'current')])
+        services.transition_case(self.case, self.manager, 'complete')
+        self.assertTrue(all(state == 'done' for _label, state in self.states()))
+
+    def test_expectation_while_waiting_on_them(self):
+        view = timeline.build(self.case)['expectation']
+        self.assertEqual(view['headline'], 'Waiting on 2 items from you')
+        self.assertIsNone(view['when'])
+
+    def test_fast_track_expectation_is_the_decision_deadline(self):
+        self.case.fast_track = True
+        self.case.save()
+        self.send_everything()
+        view = timeline.build(self.case)['expectation']
+        self.assertEqual(view['when'], self.case.decision_due_at)
+        self.assertFalse(view.get('approximate'))
+
+    def test_standard_expectation_uses_the_stated_target(self):
+        self.template.standard_target_days = 5
+        self.template.save()
+        self.send_everything()
+        view = timeline.build(self.case)['expectation']
+        self.assertEqual(view['when'], self.case.submission_complete_at + timedelta(days=5))
+        self.assertTrue(view['approximate'])
+        self.assertIn('target', view['detail'])
+
+    def test_standard_expectation_falls_back_to_history_then_to_no_promise(self):
+        self.send_everything()
+        self.assertIsNone(timeline.build(self.case)['expectation']['when'])
+        for n, hours in enumerate((30, 50, 70)):
+            done = services.start_case(self.template, self.manager, f'Past {n}', agency_ref=str(self.agency.pk))
+            now = timezone.now()
+            DiligenceCase.objects.filter(pk=done.pk).update(
+                status='complete', submission_complete_at=now - timedelta(hours=hours), completed_at=now,
+            )
+        view = timeline.build(self.case)['expectation']
+        self.assertEqual(view['when'], self.case.submission_complete_at + timedelta(days=3))
+        self.assertIn('recent requests', view['detail'])
+
+    def test_history_shows_their_events_and_hides_internal_detail(self):
+        self.send_everything()
+        services.review_requirement(self.item('W-9'), self.staff, 'rejected', 'Please sign page 2')
+        services.review_requirement(self.item('Conflict attestation'), self.manager, 'waived', 'INTERNAL: on file')
+        services.review_requirement(self.item('Debarment check'), self.staff, 'accepted', 'INTERNAL: SAM clean')
+        self.case.refresh_from_db()
+        log = timeline.events(self.case)
+        text = ' | '.join(f"{e['text']} {e['note']}" for e in log)
+        self.assertIn('Received: W-9', text)
+        self.assertIn('Sent back for correction: W-9 Please sign page 2', text)
+        self.assertIn('No longer needed: Conflict attestation', text)
+        self.assertNotIn('INTERNAL', text)
+        self.assertNotIn('Debarment', text)
+        self.assertNotIn(self.staff.username, text)
+        self.assertEqual(log[-1]['text'], 'Request opened')
+
+        page = self.client.get(self.case.get_portal_path())
+        self.assertContains(page, 'Where things stand')
+        self.assertContains(page, 'Full history')
+        self.assertNotContains(page, 'INTERNAL')
+        self.assertNotContains(page, 'Debarment')
+
+    def test_paused_and_complete_states(self):
+        services.transition_case(self.case, self.staff, 'on_hold', 'INTERNAL: counsel review')
+        self.case.refresh_from_db()
+        self.assertEqual(timeline.build(self.case)['expectation']['headline'], 'Review paused')
+        page = self.client.get(self.case.get_portal_path())
+        self.assertContains(page, 'Review paused')
+        self.assertNotContains(page, 'INTERNAL')

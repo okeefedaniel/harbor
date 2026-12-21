@@ -32,7 +32,7 @@ class TemplateForm(_BootstrapMixin, forms.ModelForm):
         model = DiligenceTemplate
         fields = [
             'name', 'description', 'is_active', 'auto_ai_check',
-            'fast_track_min_completed', 'fast_track_target_hours',
+            'fast_track_min_completed', 'fast_track_target_hours', 'standard_target_days',
         ]
 
 

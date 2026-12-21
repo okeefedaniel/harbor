@@ -65,6 +65,7 @@ def duplicate_template(template, user, agency_ref=''):
         auto_ai_check=template.auto_ai_check,
         fast_track_min_completed=template.fast_track_min_completed,
         fast_track_target_hours=template.fast_track_target_hours,
+        standard_target_days=template.standard_target_days,
     )
     for stage in template.stages.all():
         new_stage = TemplateStage.objects.create(

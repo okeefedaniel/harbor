@@ -5,6 +5,24 @@
 {% block public_topbar_auth %}{% endblock %}
 {% block public_nav %}{% endblock %}
 
+{% block extra_css %}
+<style nonce="{{ csp_nonce }}">
+  .dg-status { border-left: 4px solid var(--bs-secondary) !important; }
+  .dg-status--success { border-left-color: var(--bs-success) !important; }
+  .dg-status--info { border-left-color: var(--bs-primary) !important; }
+  .dg-status--warning { border-left-color: var(--bs-warning) !important; }
+  .dg-track { list-style: none; margin: 0; padding: 0; }
+  .dg-step { display: flex; gap: .75rem; position: relative; padding-bottom: 1rem; }
+  .dg-step:last-child { padding-bottom: 0; }
+  .dg-step:not(:last-child)::before { content: ''; position: absolute; left: 10px; top: 22px; bottom: 0; width: 2px; background: var(--bs-border-color); }
+  .dg-step--done:not(:last-child)::before { background: var(--bs-primary); }
+  .dg-dot { flex: 0 0 22px; height: 22px; border-radius: 50%; border: 2px solid var(--bs-border-color); background: var(--bs-body-bg); display: flex; align-items: center; justify-content: center; font-size: .8rem; color: #fff; z-index: 1; }
+  .dg-step--done .dg-dot { background: var(--bs-primary); border-color: var(--bs-primary); }
+  .dg-step--current .dg-dot { border-color: var(--bs-primary); box-shadow: 0 0 0 4px rgba(var(--bs-primary-rgb), .18); }
+  .dg-when { min-width: 7.5rem; }
+</style>
+{% endblock %}
+
 {% block content %}
 <div class="container py-4" style="max-width: 820px;">
   <h1 class="fw-bold mb-1">{{ case.title }}</h1>
@@ -13,41 +31,67 @@
     {% if case.due_date %}<br>{% trans "Due:" %} {{ case.due_date|date:"F j, Y" }}{% endif %}
   </p>
 
-  <div class="d-flex mb-4" role="list" aria-label="{% trans 'Progress' %}">
-    {% for number, label in steps %}
-    <div class="flex-fill text-center" role="listitem">
-      <div class="mx-1 mb-1 rounded-pill {% if number <= step %}bg-primary{% else %}bg-secondary bg-opacity-25{% endif %}" style="height: 6px;"></div>
-      <div class="small {% if number == step %}fw-semibold{% else %}text-muted{% endif %}">{{ label }}</div>
+  {% with x=timeline.expectation %}
+  <div class="card border-0 shadow-sm mb-3 dg-status dg-status--{{ x.tone }}">
+    <div class="card-body">
+      <div class="small text-muted text-uppercase">{% trans "Where things stand" %}</div>
+      <div class="fs-4 fw-bold">{{ x.headline }}</div>
+      {% if x.when and case.status == 'open' %}
+        <div class="text-muted">{{ x.detail }}</div>
+        <div class="fs-5 fw-semibold">{% if x.approximate %}{{ x.when|date:"l, F j" }}{% else %}{{ x.when|date:"l, F j" }} {% trans "at" %} {{ x.when|date:"g:i A" }}{% endif %}</div>
+        {% if x.late %}<div class="small text-muted mt-1">{% trans "This is taking longer than expected. We are sorry for the delay." %}</div>{% endif %}
+      {% else %}
+        {% if x.detail %}<div class="text-muted">{{ x.detail }}</div>{% endif %}
+        {% if x.when %}<div class="small text-muted">{{ x.when|date:"l, F j, g:i A" }}</div>{% endif %}
+      {% endif %}
+      {% if all_pre_verified and case.status == 'open' %}<div class="small text-success mt-2"><i class="bi bi-check2-circle"></i> {% trans "Everything you sent passed our automated checks." %}</div>{% endif %}
     </div>
-    {% endfor %}
+  </div>
+  {% endwith %}
+
+  <div class="card border-0 shadow-sm mb-3">
+    <div class="card-body">
+      <ol class="dg-track" aria-label="{% trans 'Progress' %}">
+        {% for m in timeline.milestones %}
+        <li class="dg-step dg-step--{{ m.state }}"{% if m.state == 'current' %} aria-current="step"{% endif %}>
+          <span class="dg-dot" aria-hidden="true">{% if m.state == 'done' %}<i class="bi bi-check"></i>{% endif %}</span>
+          <div>
+            <div class="{% if m.state == 'current' %}fw-bold{% elif m.state == 'upcoming' %}text-muted{% else %}fw-semibold{% endif %}">{{ m.label }}{% if m.state == 'current' %} <span class="small fw-normal text-muted">&middot; {% trans "now" %}</span>{% endif %}</div>
+            {% if m.at %}<div class="small text-muted">{{ m.at|date:"D, M j, g:i A" }}</div>{% endif %}
+            {% if m.detail %}<div class="small text-muted">{{ m.detail }}</div>{% endif %}
+          </div>
+        </li>
+        {% endfor %}
+      </ol>
+      <details class="mt-2">
+        <summary class="small">{% trans "Full history" %}</summary>
+        <ul class="list-unstyled small mt-2 mb-0">
+          {% for e in timeline.events %}
+          <li class="d-flex gap-3 py-1 border-top">
+            <span class="text-muted text-nowrap dg-when">{{ e.at|date:"M j, g:i A" }}</span>
+            <span>{{ e.text }}{% if e.note %}<span class="d-block text-muted">{{ e.note }}</span>{% endif %}</span>
+          </li>
+          {% endfor %}
+        </ul>
+      </details>
+    </div>
   </div>
 
-  {% if case.status == 'complete' %}
+  {% if not portal_open and case.status == 'open' %}
+  <div class="alert alert-warning">{% trans "This link has expired. If you still need to send something, contact the person who sent it to you." %}</div>
+  {% elif outstanding_count and case.fast_track and portal_open %}
   <div class="alert alert-success">
-    <strong>{% trans "Review complete." %}</strong> {% trans "Nothing further is needed from you. Thank you for sending everything complete." %}
-  </div>
-  {% elif not portal_open %}
-  <div class="alert alert-warning">{% trans "This link is closed. If you still need to send something, contact the person who sent it to you." %}</div>
-  {% elif outstanding_count %}
-    {% if case.fast_track %}
-    <div class="alert alert-success">
-      <strong>{% trans "Welcome back." %}</strong>
-      {% blocktrans count n=track_record with hours=case.template.fast_track_target_hours %}You have completed {{ n }} project with us, so this request is on the fast track: once everything below is in and checks out, expect a decision within {{ hours }} hours.{% plural %}You have completed {{ n }} projects with us, so this request is on the fast track: once everything below is in and checks out, expect a decision within {{ hours }} hours.{% endblocktrans %}
-    </div>
-    {% endif %}
-    <div class="alert alert-info">{% blocktrans count n=outstanding_count %}{{ n }} item still needs your attention.{% plural %}{{ n }} items still need your attention.{% endblocktrans %}</div>
-  {% else %}
-  <div class="alert alert-success">
-    <strong>{% trans "We have everything we need." %}</strong>
-    {% if all_pre_verified %}{% trans "Everything you sent passed our automated checks." %}{% endif %}
-    {% if case.decision_due_at %}{% blocktrans with d=case.decision_due_at|date:"l, F j" t=case.decision_due_at|date:"g:i A" %}Expect a decision by {{ d }} at {{ t }}.{% endblocktrans %}{% else %}{% trans "It is with our team for review, and we will write as soon as there is a decision." %}{% endif %}
+    <strong>{% trans "Welcome back." %}</strong>
+    {% blocktrans count n=track_record with hours=case.template.fast_track_target_hours %}You have completed {{ n }} project with us, so this request is on the fast track: once everything below is in and checks out, expect a decision within {{ hours }} hours.{% plural %}You have completed {{ n }} projects with us, so this request is on the fast track: once everything below is in and checks out, expect a decision within {{ hours }} hours.{% endblocktrans %}
   </div>
   {% endif %}
+
+  {% if items %}<h2 class="h5 fw-bold mt-4 mb-3">{% if outstanding_count %}{% trans "What we need from you" %}{% else %}{% trans "What you sent" %}{% endif %}</h2>{% endif %}
 
   {% for item in items %}
   <div class="card border-0 shadow-sm mb-3">
     <div class="card-body">
-      <div class="d-flex justify-content-between align-items-start gap-3">
+      <div class="d-flex flex-wrap justify-content-between align-items-start gap-2">
         <div>
           <div class="fw-semibold">{{ item.label }}{% if not item.is_required %} <span class="small text-muted fw-normal">({% trans "optional" %})</span>{% endif %}</div>
           {% if item.instructions %}<div class="small text-muted">{{ item.instructions|linebreaksbr }}</div>{% endif %}

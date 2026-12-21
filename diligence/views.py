@@ -13,7 +13,7 @@ from django.utils.translation import gettext as _
 from django.views import View
 from django.views.generic import DetailView, ListView
 
-from . import services
+from . import services, timeline
 from .forms import (
     CaseForm,
     CaseRequirementForm,
@@ -653,7 +653,9 @@ class DocumentDownloadView(StaffRequiredMixin, View):
 # ---------------------------------------------------------------------------
 def _portal_case(token):
     case = get_object_or_404(
-        DiligenceCase.objects.prefetch_related('stages__requirements__documents'),
+        DiligenceCase.objects.select_related('template').prefetch_related(
+            'stages__requirements__documents', 'requirements__status_history', 'status_history',
+        ),
         access_token=token,
     )
     return case
@@ -678,20 +680,9 @@ class PortalView(View):
             if r.is_required
             and r.status in (CaseRequirement.Status.REQUESTED, CaseRequirement.Status.REJECTED)
         ]
-        if case.status == DiligenceCase.Status.COMPLETE:
-            step = 4
-        elif outstanding:
-            step = 1
-        elif any(r.status == CaseRequirement.Status.SUBMITTED for r in items):
-            step = 2
-        else:
-            step = 3
         return {
             'case': case, 'items': items, 'outstanding_count': len(outstanding),
-            'portal_open': case.portal_is_open, 'step': step,
-            'steps': [
-                (1, _('Send')), (2, _('Checked')), (3, _('In review')), (4, _('Decision')),
-            ],
+            'portal_open': case.portal_is_open, 'timeline': timeline.build(case),
             'all_pre_verified': bool(items) and not outstanding and all(
                 r.is_satisfied or r.is_pre_verified for r in items if r.is_required
             ),

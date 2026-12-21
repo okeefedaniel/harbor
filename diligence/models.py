@@ -86,6 +86,14 @@ class DiligenceTemplate(KeelBaseModel):
         help_text=_('Hours from a complete submission to a decision, for fast-track cases.'),
     )
 
+    standard_target_days = models.PositiveSmallIntegerField(
+        _('standard decision target (days)'), null=True, blank=True,
+        help_text=_(
+            'Shown to outside parties as the expected time to a decision once '
+            'everything is in. Leave blank to estimate from recent cases instead.'
+        ),
+    )
+
     class Meta:
         ordering = ['name']
         verbose_name = _('Diligence Template')

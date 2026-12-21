@@ -46,6 +46,23 @@ AI pre-check, gets a decision within 24 hours.
 - **Scorecard**: the dashboard shows the share of fast-track decisions made
   inside the target over the last 90 days.
 
+## Tracking page
+
+The submission link doubles as a tracking page for the outside party:
+
+- **Where things stand**: one headline and the expected decision time. On
+  fast track that is the decision deadline. Otherwise it is the template's
+  `standard_target_days`, or, when that is blank, the median of the
+  template's recent decisions once there are at least three. With neither,
+  no date is promised.
+- **Steps**: request opened, everything received, each stage by name, and the
+  decision, each marked done, current or upcoming with its time.
+- **Full history**: every item received, accepted or sent back, and each step
+  completed.
+
+Staff names, internal notes and the individual checks staff perform are never
+shown; internal work appears only as a stage.
+
 ## Notifications
 
 Staff are notified through `keel.notifications`, so each person's channel
