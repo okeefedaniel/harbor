@@ -173,8 +173,13 @@ class BulkAwardExportView(AgencyStaffRequiredMixin, View):
 
         # Agency scoping for non-system-admins
         user = request.user
-        if user.role != 'system_admin' and user.agency_id:
-            qs = qs.filter(agency=user.agency)
+        # Fail closed: staff with no agency must not fall through to an
+        # unscoped export of every agency's awards.
+        if user.role != 'system_admin':
+            if user.agency_id:
+                qs = qs.filter(agency=user.agency)
+            else:
+                qs = qs.none()
 
         response = HttpResponse(content_type='text/csv')
         response['Content-Disposition'] = 'attachment; filename="awards_export.csv"'
